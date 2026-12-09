@@ -175,6 +175,7 @@ def _entropy_sparse(
 def get_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", default="nist20")
+    parser.add_argument("--data-root", default="data/spec_datasets", help="Directory holding the datasets.")
     parser.add_argument("--formula-dir-name", default="subform_20")
     parser.add_argument(
         "--pred-file",
@@ -222,9 +223,7 @@ def default_true_labels_path(data_folder: Path) -> Path:
     labels_path = data_folder / "labels.tsv"
     if labels_path.exists():
         return labels_path
-    raise ValueError(
-        "Could not infer --true-labels because data/spec_datasets/<dataset>/labels.tsv does not exist."
-    )
+    raise ValueError(f"Could not infer --true-labels because {labels_path} does not exist.")
 
 
 def normalize_inchikey(ikey: str) -> str:
@@ -597,7 +596,7 @@ def build_grouped_outputs(df: pd.DataFrame, output_map: Dict[str, Path]):
 
 def main(args):
     dataset = args.dataset
-    data_folder = Path(f"data/spec_datasets/{dataset}")
+    data_folder = Path(args.data_root) / dataset
     form_folder = data_folder / f"subformulae/{args.formula_dir_name}/"
 
     true_labels_path = args.true_labels

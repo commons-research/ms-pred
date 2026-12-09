@@ -404,6 +404,14 @@ ms-pred glacier predict --checkpoint best.ckpt --labels labels.tsv --save-dir re
 
 Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on. `ms-pred version` prints the package and model versions.
 
+To rank candidate structures for spectra with a GLACIER checkpoint (the retrieval benchmark), pass a candidates TSV such as `data/spec_datasets/<dataset>/retrieval/cands_df_<split>_<k>.tsv` from the [Retrieval](#retrieval) data steps:
+
+```sh
+ms-pred glacier retrieve --checkpoint best.ckpt --dataset nist20 --candidates data/spec_datasets/nist20/retrieval/cands_df_split_1_50.tsv
+```
+
+This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on. Run `ms-pred glacier retrieve --help` for all options.
+
 > You need two GPUs with at least 24GB RAM to train GLACIER (we used NVIDIA A5000 for development). 
 
 ### SCARF

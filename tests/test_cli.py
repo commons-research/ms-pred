@@ -42,21 +42,56 @@ def tiny_glacier_checkpoint(tmp_path_factory):
     return path
 
 
-@pytest.mark.parametrize("adduct,instrument,message", [
+UNTRAINED_CONDITIONS = pytest.mark.parametrize("adduct,instrument,message", [
     ("[M-H]-", "Orbitrap", "Adduct(s) [M-H]- are not declared as supported"),
     ("[M+H]+", "QTOF", "Instrument type(s) QTOF are not declared as supported"),
 ])
+
+
+def write_labels(path, adduct, instrument):
+    pd.DataFrame([{"spec": "ethanol", "smiles": "CCO", "inchikey": "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+                   "ionization": adduct, "instrument": instrument, "collision_energies": "['20']"}]).to_csv(
+        path, sep="\t", index=False)
+    return path
+
+
+@UNTRAINED_CONDITIONS
 def test_glacier_predict_refuses_conditions_the_checkpoint_was_not_trained_on(
         tmp_path, tiny_glacier_checkpoint, adduct, instrument, message):
-    labels = tmp_path / "labels.tsv"
-    pd.DataFrame([{"spec": "ethanol", "smiles": "CCO", "ionization": adduct, "instrument": instrument,
-                   "collision_energies": "['20']"}]).to_csv(labels, sep="\t", index=False)
+    labels = write_labels(tmp_path / "labels.tsv", adduct, instrument)
     result = CliRunner().invoke(main, ["glacier", "predict", "--checkpoint", str(tiny_glacier_checkpoint),
                                        "--labels", str(labels), "--save-dir", str(tmp_path / "out"),
                                        "--num-cpu-workers", "0"])
     assert result.exit_code != 0
     assert message in result.output
     assert not (tmp_path / "out" / "preds.hdf5").exists()
+
+
+@UNTRAINED_CONDITIONS
+def test_glacier_retrieve_refuses_conditions_the_checkpoint_was_not_trained_on(
+        tmp_path, tiny_glacier_checkpoint, adduct, instrument, message):
+    dataset = tmp_path / "data" / "ethanol_set"
+    dataset.mkdir(parents=True)
+    write_labels(dataset / "labels.tsv", adduct, instrument)
+    candidates = write_labels(tmp_path / "candidates.tsv", adduct, instrument)
+    result = CliRunner().invoke(main, ["glacier", "retrieve", "--checkpoint", str(tiny_glacier_checkpoint),
+                                       "--candidates", str(candidates), "--dataset", "ethanol_set",
+                                       "--data-root", str(tmp_path / "data"), "--save-dir", str(tmp_path / "out"),
+                                       "--num-cpu-workers", "1"])
+    assert result.exit_code != 0
+    assert message in result.output
+    assert not list((tmp_path / "out").glob("preds*.hdf5"))
+    assert not list((tmp_path / "out").glob("rerank_eval_*"))
+
+
+def test_glacier_retrieve_help_loads_no_model_or_retrieval_stack():
+    script = ("import sys; from click.testing import CliRunner; from ms_pred.cli import main; "
+              "assert CliRunner().invoke(main, ['glacier', 'retrieve', '--help']).exit_code == 0; "
+              "print(sorted(m for m in ('torch', 'torchmetrics', 'pytorch_lightning', 'ms_pred.glacier.model', "
+              "'ms_pred.retrieval.retrieval_benchmark') if m in sys.modules))")
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
 
 
 def test_glacier_predict_rejects_a_missing_checkpoint(tmp_path):
