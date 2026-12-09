@@ -87,14 +87,14 @@ for test_entry in test_entries:
     maxk = test_entry['max_k']
     model_dir = Path(f"results/glacier_{dataset}")
     num_bins = test_entry['num_bins']
-    joint_model = model_dir/train_split/"version_1/best.ckpt"
-    if not joint_model.exists():
-        print(f"Could not find model {joint_model}; skipping\n: {json.dumps(test_entry, indent=1)}")
+    checkpoint = model_dir/train_split/"version_1/best.ckpt"
+    if not checkpoint.exists():
+        print(f"Could not find model {checkpoint}; skipping\n: {json.dumps(test_entry, indent=1)}")
         continue
     
     labels = f"data/spec_datasets/{dataset}/retrieval/cands_df_{split}_{maxk}.tsv"
 
-    save_dir = joint_model.parent.parent / f"retrieval_{dataset}_{split}_{maxk}"
+    save_dir = checkpoint.parent.parent / f"retrieval_{dataset}_{split}_{maxk}"
     save_dir.mkdir(exist_ok=True)
     clear_prediction_outputs(save_dir, pred_filename)
     num_gpu_workers = len(devices)
@@ -104,7 +104,7 @@ for test_entry in test_entries:
     --sparse-k 100 \\
     --num-h5-chunks {num_h5_chunks} \\
     --local-write-dir {local_write_dir} \\
-    --checkpoint {joint_model} \\
+    --checkpoint {checkpoint} \\
     --save-dir {save_dir} \\
     --labels {labels} \\
     --num-cpu-workers {num_cpu_workers} \\

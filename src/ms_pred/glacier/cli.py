@@ -8,7 +8,7 @@ from pathlib import Path
 
 import click
 
-_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
+_EXISTING_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
 
 @click.group()
@@ -17,8 +17,8 @@ def glacier():
 
 
 @glacier.command()
-@click.option("--checkpoint", type=_FILE, required=True, help="GLACIER checkpoint (.ckpt) to predict with.")
-@click.option("--labels", type=_FILE, required=True,
+@click.option("--checkpoint", type=_EXISTING_FILE, required=True, help="GLACIER checkpoint (.ckpt) to predict with.")
+@click.option("--labels", type=_EXISTING_FILE, required=True,
               help="Labels TSV with spec, smiles, ionization, collision_energies and optional instrument columns.")
 @click.option("--save-dir", type=click.Path(file_okay=False, path_type=Path),
               default=lambda: Path("results") / f"{datetime.now().astimezone():%Y_%m_%d}_glacier_predict",
@@ -28,7 +28,7 @@ def glacier():
               help="Keep only labels rows in this fold of --split.")
 @click.option("--dataset", default=None, help="Dataset under data/spec_datasets holding the split; needed for --subset.")
 @click.option("--split", default=None, help="Split name in <dataset>/splits, without .tsv; needed for --subset.")
-@click.option("--gpu/--cpu", default=False, show_default=True, help="Run the model on CUDA when available.")
+@click.option("--gpu/--no-gpu", default=False, show_default=True, help="Run the model on CUDA when available.")
 @click.option("--num-gpu-workers", type=click.IntRange(min=0), default=0, show_default=True,
               help="GPU shards (processes). 0/1: one GPU. >1: shard molecules across that many GPUs, "
                    "each writing its own shard file.")
@@ -49,7 +49,8 @@ def glacier():
                    "--save-dir after they close cleanly.")
 @click.option("--write/--no-write", default=True, show_default=True,
               help="--no-write runs the full pipeline but skips HDF5 writing (benchmarking only).")
-@click.option("--debug", is_flag=True, help="Predict only the first 1000 labels rows, without worker processes.")
+@click.option("--debug/--no-debug", default=False, show_default=True,
+              help="Predict only the first 1000 labels rows, without worker processes.")
 def predict(**options):
     """Predict spectra for every molecule and collision energy in a labels file.
 

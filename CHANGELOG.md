@@ -5,7 +5,9 @@
 - Rename the distribution from `ms-gen` back to `ms_pred`.
 - Read the package version from `ms_pred.__version__`.
 - Add `ms_pred.model_registry` with the current model versions.
-- Add `python -m ms_pred --version`.
+- Add the `ms-pred` command (also `python -m ms_pred`). `ms-pred version` prints the package and model versions.
+- Add `ms-pred glacier predict`, which replaces `src/ms_pred/glacier/predict_smis_joint.py`. Renamed options: `--dataset-labels` → `--labels` (required), `--dataset-name` → `--dataset`, `--split-name split.tsv` → `--split split`, `--subset-datasets` → `--subset`, `--no-dedup` → `--dedup/--no-dedup`, `--no-write` → `--write/--no-write`. `--checkpoint` is required. The unused `--seed`, `--sparse-out` and `--binned-out` options and the `debug_special` subset are removed. Logs are written to `glacier_predict.log`.
+- Rename GLACIER's `JointModel` to `GlacierModel`, now in `ms_pred.glacier.model` (was `ms_pred.glacier.joint_model`). Existing checkpoints load with `GlacierModel.load_from_checkpoint`.
 - Require Python 3.12 or newer. The `cpu` and `gpu` extras install torch 2.15 (CPU and CUDA 13.2 builds) with NumPy 2 and without dgl. Models that still need dgl (ICEBERG, SCARF, MARASON, dgl-based baselines) install through the new `legacy-dgl` extra (torch 2.2.1, NumPy 1.x, Python 3.12), which cannot be combined with `cpu` or `gpu`. The `cu118` and `cu124` extras are removed.
 
 Changes between v1.0.0 and this release, such as `ms_pred.dag_pred` becoming `ms_pred.iceberg`, were not recorded.
