@@ -5,14 +5,14 @@ import yaml
 from click.testing import CliRunner
 
 from ms_pred.cli import main
-from tests.test_glacier_train import DATA_ROOT, train
+from tests.test_glacier_train import DATA_ROOT, ON_CPU, train
 
 torch = pytest.importorskip("torch")
 
 PUBCHEM_MAP = DATA_ROOT / "glacier_tiny" / "pubchem_formulae_inchikey.hdf5"
 CANDIDATES = DATA_ROOT / "glacier_tiny" / "retrieval" / "cands_df_split_1_4.tsv"
 SMALL = ["--num-decoys", "2", "--num-fixed-decoys", "2", "--decoy-pool-size", "4", "--pubchem-map-path",
-         str(PUBCHEM_MAP), "--num-workers", "0", "--batch-size", "4", "--accelerator", "cpu"]
+         str(PUBCHEM_MAP), "--num-workers", "0", "--batch-size", "4"]
 
 
 @pytest.fixture(scope="module")
@@ -23,9 +23,9 @@ def pretrained(tmp_path_factory):
     return tmp_path / "results" / "glacier" / "glacier_tiny" / "split_1_seed1" / "best.ckpt"
 
 
-def finetune(tmp_path, *args):
+def finetune(tmp_path, *args, device=ON_CPU):
     command = ["glacier", "finetune", "--data-root", str(DATA_ROOT), "--dataset", "glacier_tiny",
-               "--results-root", str(tmp_path / "results"), *SMALL, *args]
+               "--results-root", str(tmp_path / "results"), *SMALL, *device, *args]
     return CliRunner().invoke(main, command)
 
 

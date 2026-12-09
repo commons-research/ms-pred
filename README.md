@@ -79,7 +79,7 @@ For WebUI dependencies, add the ``webui`` extra:
 uv sync --extra cpu --extra webui
 ```
 
-``scripts/check_install.sh`` checks that fresh ``cpu`` and ``gpu`` installs resolve to the expected torch and NumPy and do not include dgl.
+``scripts/check_install.sh`` checks that fresh ``cpu`` and ``gpu`` installs resolve to the expected torch and NumPy, do not include dgl, and run the GLACIER train → finetune → predict → retrieve test and the MassSpecGym checkpoint parity test on that install's device (the ``gpu`` check needs an NVIDIA GPU).
 
 ## Demo <a name="demo"></a>
 To easily get started, you can run ICEBERG structural elucidation at the WebUI: http://iceberg-ms.mit.edu/.

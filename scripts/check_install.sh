@@ -2,7 +2,10 @@
 # Install smoke test for the cpu and gpu extras.
 #
 # For each extra, runs `uv sync` into a fresh virtual environment and checks that it
-# provides torch 2.15 for the expected backend, NumPy 2, an importable GLACIER, and no dgl.
+# provides torch 2.15 for the expected backend (CUDA visible for gpu), NumPy 2, an importable
+# GLACIER, no dgl, and a working `ms-pred glacier --help`. It then runs, on that extra's device,
+# the end-to-end command-line test (train -> finetune -> predict -> retrieve) and the parity
+# test against the MassSpecGym checkpoint (skipped when weights/best.ckpt is missing).
 # Also checks that uv refuses to combine either extra with legacy-dgl.
 #
 # Usage: scripts/check_install.sh [cpu|gpu]...   (default: cpu gpu)
@@ -18,14 +21,14 @@ trap 'rm -rf "$workdir"' EXIT
 
 for extra in "${extras[@]}"; do
     case "$extra" in
-        cpu) expected_torch=2.15.0+cpu ;;
-        gpu) expected_torch=2.15.0+cu132 ;;
+        cpu) expected_torch=2.15.0+cpu marker="not gpu" ;;
+        gpu) expected_torch=2.15.0+cu132 marker="gpu" ;;
         *) echo "unknown extra: $extra" >&2; exit 2 ;;
     esac
 
     echo "== $extra: uv sync --extra $extra into a fresh environment"
     env_dir="$workdir/$extra"
-    UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --extra "$extra"
+    UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --extra "$extra" --extra test
 
     "$env_dir/bin/python" - "$expected_torch" <<'PY'
 import sys
@@ -38,6 +41,8 @@ import ms_pred.glacier.model  # noqa: F401  GLACIER must import without dgl
 expected_torch = sys.argv[1]
 assert torch.__version__ == expected_torch, f"torch {torch.__version__}, expected {expected_torch}"
 assert numpy.__version__.split(".")[0] == "2", f"NumPy {numpy.__version__}, expected 2.x"
+if "+cu" in expected_torch:
+    assert torch.cuda.is_available(), "CUDA not available; the gpu checks need an NVIDIA GPU"
 try:
     import dgl  # noqa: F401
 except ModuleNotFoundError:
@@ -46,6 +51,14 @@ else:
     raise AssertionError("import dgl succeeded")
 print(f"ok: torch {torch.__version__}, NumPy {numpy.__version__}, no dgl")
 PY
+
+    echo "== $extra: ms-pred glacier --help"
+    "$env_dir/bin/ms-pred" glacier --help >/dev/null
+    echo "ok"
+
+    echo "== $extra: end-to-end and parity tests (-m '$marker')"
+    "$env_dir/bin/python" -m pytest -p no:cacheprovider -m "$marker" \
+        tests/test_glacier_pipeline.py tests/test_glacier_references.py
 
     echo "== $extra: uv must refuse --extra $extra --extra legacy-dgl"
     refusal=$(UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --dry-run --extra "$extra" --extra legacy-dgl 2>&1 || true)

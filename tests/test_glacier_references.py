@@ -58,11 +58,13 @@ _SPECTRA_CASES = [
 ]
 
 
-@pytest.fixture(scope="module")
-def massspecgym_predictions(tmp_path_factory):
+@pytest.fixture(scope="module", params=["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
+def massspecgym_predictions(request, tmp_path_factory):
     if not CHECKPOINT.exists():
         pytest.skip(f"GLACIER MassSpecGym checkpoint not found at {CHECKPOINT}")
-    workdir = tmp_path_factory.mktemp("glacier_predict")
+    if request.param == "gpu" and not torch.cuda.is_available():
+        pytest.skip("CUDA not available on this host")
+    workdir = tmp_path_factory.mktemp(f"glacier_predict_{request.param}")
     labels = workdir / "labels.tsv"
     pd.DataFrame({
         "spec": _molecules["name"],
@@ -81,6 +83,7 @@ def massspecgym_predictions(tmp_path_factory):
         result = CliRunner().invoke(main, [
             "glacier", "predict", "--checkpoint", str(CHECKPOINT), "--labels", str(labels),
             "--save-dir", str(workdir), "--num-cpu-workers", "0", "--sparse-k", str(SPARSE_K),
+            "--gpu" if request.param == "gpu" else "--no-gpu",
         ])
     finally:
         torch.set_num_threads(threads)
