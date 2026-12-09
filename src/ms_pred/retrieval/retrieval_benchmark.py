@@ -594,7 +594,8 @@ def build_grouped_outputs(df: pd.DataFrame, output_map: Dict[str, Path]):
         grouped.to_csv(out_name, sep="\t")
 
 
-def main(args):
+def main(args) -> Path:
+    """Rank each spectrum's candidates and write the evaluation; returns the evaluation YAML's path."""
     dataset = args.dataset
     data_folder = Path(args.data_root) / dataset
     form_folder = data_folder / f"subformulae/{args.formula_dir_name}/"
@@ -881,6 +882,7 @@ def main(args):
 
     with open(outfile, "w") as fp:
         yaml.dump(final_output, fp, indent=2)
+    return outfile
 
 
 if __name__ == "__main__":

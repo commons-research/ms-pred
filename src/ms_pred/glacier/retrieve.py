@@ -26,30 +26,24 @@ def retrieve(options: dict) -> list[Path]:
 
     ``options`` holds the ``ms-pred glacier retrieve`` options, with ``save_dir`` resolved.
     """
+    options = {k: str(v) if isinstance(v, Path) else v for k, v in options.items()}
     save_dir = Path(options["save_dir"])
     save_dir.mkdir(parents=True, exist_ok=True)
     clear_prediction_outputs(save_dir, PRED_NAME)
     predict({
-        "checkpoint": str(options["checkpoint"]), "labels": str(options["candidates"]), "save_dir": str(save_dir),
+        "checkpoint": options["checkpoint"], "labels": options["candidates"], "save_dir": options["save_dir"],
         "out_name": PRED_NAME, "subset": "none", "dataset": options["dataset"], "split": None,
         "gpu": options["gpu"], "num_gpu_workers": options["num_gpu_workers"],
         "num_cpu_workers": options["num_cpu_workers"], "batch_size": options["batch_size"],
         "prefetch_factor": options["prefetch_factor"], "feat_cache_size": options["feat_cache_size"],
         "dedup": True, "sparse_k": options["sparse_k"], "num_h5_chunks": options["num_h5_chunks"],
-        "local_write_dir": str(options["local_write_dir"]) if options["local_write_dir"] else None,
-        "write": True, "debug": False,
+        "local_write_dir": options["local_write_dir"], "write": True, "debug": False,
     })
-
-    evaluations = []
-    for dist_fn in options["dist_fns"]:
-        retrieval_benchmark.main(argparse.Namespace(
-            dataset=options["dataset"], data_root=str(options["data_root"]),
-            formula_dir_name=options["formula_dir_name"], pred_file=str(save_dir / PRED_NAME), outfile=None,
-            dist_fn=dist_fn, ignore_parent_peak=options["ignore_parent_peak"], num_bins=options["num_bins"],
-            upper_limit=options["upper_limit"], pool_fn=options["pool_fn"],
-            num_cpu_workers=options["num_cpu_workers"],
-            true_labels=str(options["true_labels"]) if options["true_labels"] else None,
-            full_labels=str(options["candidates"]), binned_pred=True, sqrt_inten=options["sqrt_inten"],
-        ))
-        evaluations.append(save_dir / f"rerank_eval_{dist_fn}.yaml")  # the benchmark's default name
-    return evaluations
+    return [retrieval_benchmark.main(argparse.Namespace(
+        dataset=options["dataset"], data_root=options["data_root"], formula_dir_name=options["formula_dir_name"],
+        pred_file=str(save_dir / PRED_NAME), outfile=None, dist_fn=dist_fn,
+        ignore_parent_peak=options["ignore_parent_peak"], num_bins=options["num_bins"],
+        upper_limit=options["upper_limit"], pool_fn=options["pool_fn"], num_cpu_workers=options["num_cpu_workers"],
+        true_labels=options["true_labels"], full_labels=options["candidates"], binned_pred=True,
+        sqrt_inten=options["sqrt_inten"],
+    )) for dist_fn in options["dist_fns"]]

@@ -107,8 +107,8 @@ def finetune(ctx, config_path, overwrite, fast_dev_run, overfit_batches, **_):
     run_finetune(finetune_config, fast_dev_run=fast_dev_run, overfit_batches=_lightning_overfit(overfit_batches))
 
 
-_CHECKPOINT = click.option("--checkpoint", type=_EXISTING_FILE, required=True,
-                           help="GLACIER checkpoint (.ckpt) to predict with.")
+_checkpoint_option = click.option("--checkpoint", type=_EXISTING_FILE, required=True,
+                                   help="GLACIER checkpoint (.ckpt) to predict with.")
 _inference_options = stack_options([  # shared by the commands that predict spectra
     click.option("--gpu/--no-gpu", default=False, show_default=True, help="Run the model on CUDA when available."),
     click.option("--num-gpu-workers", type=click.IntRange(min=0), default=0, show_default=True,
@@ -139,7 +139,7 @@ def _refuse_untrained_conditions():
 
 
 @glacier.command()
-@_CHECKPOINT
+@_checkpoint_option
 @click.option("--labels", type=_EXISTING_FILE, required=True,
               help="Labels TSV with spec, smiles, ionization, collision_energies and optional instrument columns.")
 @click.option("--save-dir", type=click.Path(file_okay=False, path_type=Path),
@@ -175,7 +175,7 @@ def predict(**options):
 
 
 @glacier.command()
-@_CHECKPOINT
+@_checkpoint_option
 @click.option("--candidates", type=_EXISTING_FILE, required=True,
               help="Candidates TSV, one row per spectrum and candidate structure, with spec, smiles, inchikey, "
                    "ionization, collision_energies and optional instrument columns, such as "

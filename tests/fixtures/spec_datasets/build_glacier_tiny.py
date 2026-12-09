@@ -8,7 +8,7 @@ The output is committed. Each tree is a MAGMA fragmentation of the molecule (the
 is synthetic: the [M+H]+ m/z of the lowest-score fragments, with decreasing intensities.
 ``subformulae/no_subform.hdf5`` holds the same spectra in the layout that
 ``data_scripts/forms/01_assign_subformulae.py --use-all`` writes; retrieval scores against them.
-``retrieval/cands_df_split_1_4.tsv`` lists each test-fold spectrum's true molecule and isomers,
+``retrieval/cands_df_split_1_4.tsv`` lists each test-fold spectrum's true structure and Decoys (isomers),
 in the layout ``data_scripts/pubchem/04_make_retrieval_lists.py`` writes.
 ``pubchem_formulae_inchikey.hdf5`` is a PubChem formula map for Contrastive fine-tuning decoys,
 holding isomers for one formula so that both decoy sources (PubChem and mutation) are exercised.
@@ -37,7 +37,7 @@ MOLECULES = {  # spec: (smiles, fold)
     "tiny_08": ("CC1=CC(=O)OC2=CC(O)=CC=C12", "test"),
 }
 PUBCHEM_ISOMERS = ("CC(=O)NC1=CC=CC=C1O", "COC(=O)C1=CC=C(N)C=C1", "NC1=CC=C(C=C1)CC(=O)O")  # of tiny_04
-RETRIEVAL_ISOMERS = {  # test-fold spec: isomers of its molecule, ranked against it
+RETRIEVAL_DECOYS = {  # test-fold spec: isomers ranked against its true structure
     "tiny_07": ("COC1=CC=CC=C1C=CC(=O)O", "CC(=O)OC1=CC=C(C=C1)C(C)=O", "COC(=O)C=CC1=CC=C(O)C=C1"),
     "tiny_08": ("CC1=C(O)C=CC2=C1OC(=O)C=C2", "CC1=C(O)C(=O)OC2=CC=CC=C12", "COC1=CC2=C(C=C1)C=CC(=O)O2"),
 }
@@ -97,9 +97,9 @@ def main():
         subformulae.close()
 
     candidates = []
-    for spec, isomers in RETRIEVAL_ISOMERS.items():
+    for spec, decoys in RETRIEVAL_DECOYS.items():
         true_smiles = MOLECULES[spec][0]
-        for smiles in (true_smiles, *isomers):
+        for smiles in (true_smiles, *decoys):
             assert common.form_from_smi(smiles) == common.form_from_smi(true_smiles), smiles
             candidates.append(label_row(spec, smiles))
     pd.DataFrame(candidates)[["spec", "smiles", "ionization", "inchikey", "precursor", "collision_energies"]].to_csv(
