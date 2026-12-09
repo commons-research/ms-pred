@@ -23,13 +23,17 @@ ANCHOR_MODULES = [
     "ms_pred.nn_utils",
     "ms_pred.nn_utils.form_embedder",
     "ms_pred.massformer_pred",
-    "ms_pred.iceberg.dag_data",
     "ms_pred.ffn_pred.ffn_data",
+    "ms_pred.magma.fragmentation",
+    "ms_pred.retrieval.retrieval_benchmark",
+]
+
+# Modules not yet ported off dgl; they import only under the legacy-dgl extra.
+LEGACY_DGL_MODULES = [
+    "ms_pred.iceberg.dag_data",
     "ms_pred.gnn_pred.gnn_data",
     "ms_pred.scarf_pred.scarf_data",
     "ms_pred.marason.dag_data",
-    "ms_pred.magma.fragmentation",
-    "ms_pred.retrieval.retrieval_benchmark",
     "ms_pred.autoregr_gen.autoregr_data",
     "ms_pred.graff_ms.graff_ms_data",
     "ms_pred.molnetms.molnetms_data",
@@ -37,5 +41,12 @@ ANCHOR_MODULES = [
 
 @pytest.mark.parametrize("module_name", ANCHOR_MODULES)
 def test_subpackage_imports(module_name: str) -> None:
+    module = importlib.import_module(module_name)
+    assert module is not None
+
+
+@pytest.mark.parametrize("module_name", LEGACY_DGL_MODULES)
+def test_legacy_dgl_subpackage_imports(module_name: str) -> None:
+    pytest.importorskip("dgl")
     module = importlib.import_module(module_name)
     assert module is not None

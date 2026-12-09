@@ -12,33 +12,36 @@ concurrency:
 
 jobs:
   test:
-    name: pytest (py${{ matrix.python }} / ${{ matrix.os }})
+    name: pytest (${{ matrix.extra }} / py${{ matrix.python }} / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python: ["3.12"]
+        include:
+          - os: ubuntu-latest
+            python: "3.13"
+            extra: cpu
+          # dgl 2.1.0 ships wheels only up to Python 3.12.
+          - os: ubuntu-latest
+            python: "3.12"
+            extra: legacy-dgl
 
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
 
       - name: Install system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y libcairo2 libxrender1 libglib2.0-0
 
-      - uses: astral-sh/setup-uv@v3
+      - uses: astral-sh/setup-uv@v6
         with:
+          python-version: ${{ matrix.python }}
           enable-cache: true
           cache-dependency-glob: pyproject.toml
 
-      - name: Install ms_pred (CPU + test + WebUI extras)
-        run: uv pip install --system -e ".[cpu,test,webui]"
+      - name: Install ms_pred (${{ matrix.extra }} + test + WebUI extras)
+        run: uv sync --extra ${{ matrix.extra }} --extra test --extra webui
 
       - name: Run pytest
-        run: pytest -ra --durations=10 --maxfail=5
+        run: uv run --no-sync pytest -ra --durations=10 --maxfail=5

@@ -11,6 +11,7 @@ import sys
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("dgl")  # ICEBERG is not yet ported off dgl (legacy-dgl extra)
 
 from ms_pred.iceberg.gen_model import FragGNN
 from ms_pred.iceberg.inten_model import IntenGNN

@@ -189,7 +189,7 @@ def test_explicit_missing_candidate_rejected(source_table, tmp_path):
 
 def test_duplicate_ids_across_chunks_and_numeric_precision(source_table, tmp_path):
     df = pd.read_csv(source_table, sep='\t')
-    df.loc[0, 'collision_energy'] = 30.123456789
+    df.loc[0, 'collision_energy'] = '30.123456789'  # column holds '30 [imputed]', so it is text
     df.loc[0, 'mzs'] = '15.023456789012345,29.039'
     df = pd.concat([df, df.iloc[:1]], ignore_index=True)
     df.to_csv(source_table, sep='\t', index=False)

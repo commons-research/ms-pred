@@ -32,12 +32,14 @@ The test reads the last 14 columns of `TreeProcessor(pe_embed_k=14).create_graph
   - its `training_metadata` records source checkpoint SHA-256 `5a47cecca707d3abd5a49c7dbac99d100aa2a586d5d4f848f1e8e35140d7db11`, adducts `[M+H]+`, instruments Orbitrap/QTOF
 - **Prediction**: `JointModel.load_from_checkpoint(ckpt, map_location="cpu").predict_mol(smiles, ce, "[M+H]+", "cpu", instrument=...)`, one molecule per call, with `torch.set_num_threads(1)`. SMILES are canonicalized with RDKit (hydrogens removed) before prediction. The canonical strings are stored, and the test passes them in unchanged.
 - **Stored form**: output rows with the same m/z rounded to 4 decimals are summed. Only merged peaks with intensity ≥ 1e-3 are stored (3217 peaks), written with `%.17g`.
-- **Comparison**: the test merges the prediction the same way. It clips both sides to the 1e-3 floor over the union of m/z values and compares intensities with `atol=1e-5`.
+- **Comparison**: the test merges the prediction the same way and drops merged peaks below the 1e-3 floor. Over the union of m/z values it requires a cosine similarity of at least 0.99 between predicted and stored intensities.
 - **Molecules**: see `molecules.tsv`. There are 20 drugs and metabolites covering N, O, S, P, F, Cl and Br, aromatic and triple bonds, and stereocenters, at CE 15–60, on Orbitrap and QTOF.
 
 ### Sensitivity to float noise
 
-A float difference of about 1e-7 changes which fragments GLACIER selects. The CPU thread count alone causes that much noise. On the same stack, predicting with more than one thread moved merged intensities by up to 1.4 (citric acid, default 64 threads). With 64 threads, 10 of the 20 molecules differed by more than 1e-3; with 2 threads, 2 did. That is why both capture and test run single-threaded. A port onto a new torch version can trigger the same flips. When parity fails, first check whether the failure is a fragment-selection flip near a tie or a real regression.
+A float difference of about 1e-7 changes which fragments GLACIER selects. The CPU thread count alone causes that much noise. On the same stack, predicting with more than one thread moved merged intensities by up to 1.4 (citric acid, default 64 threads). With 64 threads, 10 of the 20 molecules differed by more than 1e-3; with 2 threads, 2 did. That is why both capture and test run single-threaded.
+
+A different torch build produces the same flips. On torch 2.15 the inputs to the first Graphormer layer are bit-identical to the capture stack, but attention and GEMM kernels already differ by 3e-7. Atoms that are mirror images (e.g. paracetamol's two ortho carbons) should score equally; instead their breakpoint scores differ by about 3e-6, so topk picks a different one. 11 of the 20 molecules then differ by more than 1e-5 per peak (up to 0.54 for citric acid), but all keep a cosine similarity of at least 0.997 to the references. The test therefore checks cosine similarity rather than per-peak intensities. When it fails, first check whether the failure is a fragment-selection flip near a tie or a real regression.
 
 ## Environment
 

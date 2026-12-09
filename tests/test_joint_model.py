@@ -9,6 +9,7 @@ required.
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("dgl")  # ICEBERG is not yet ported off dgl (legacy-dgl extra)
 
 from ms_pred.common import ELEMENT_DIM, MAX_H
 from ms_pred.iceberg.gen_model import FragGNN

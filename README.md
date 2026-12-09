@@ -50,18 +50,12 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 Please refer to the [official uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) for other platforms and installation methods.
 
-Make sure you have ``gcc`` installed. Create the environment from ``pyproject.toml`` with one accelerator extra. For CUDA 12.4, run:
+Make sure you have ``gcc`` installed. Create the environment from ``pyproject.toml`` with one accelerator extra. The project needs Python 3.12 or newer; development uses Python 3.13. For a GPU install (torch 2.15 for CUDA 13.2), run:
 ```shell
-uv sync --extra cu124
+uv sync --extra gpu
 source .venv/bin/activate
 ```
 Installation will take ~10 minutes.
-
-For CUDA 11.8, use:
-```shell
-uv sync --extra cu118
-source .venv/bin/activate
-```
 
 For CPU-only installs, use:
 ```shell
@@ -69,15 +63,23 @@ uv sync --extra cpu
 source .venv/bin/activate
 ```
 
-The ``cpu``, ``cu118``, and ``cu124`` extras are mutually exclusive; choose exactly one. Optional dependency groups can be added to the same command, for example:
+The ``cpu`` and ``gpu`` extras do not install dgl, so they run GLACIER but not the models that still depend on dgl (ICEBERG, SCARF, MARASON and the dgl-based baselines). For those, use the ``legacy-dgl`` extra (CPU only, torch 2.2.1, NumPy 1.x), which needs Python 3.12:
 ```shell
-uv sync --extra cu124 --extra test --extra mces
+uv sync --python 3.12 --extra legacy-dgl
+source .venv/bin/activate
+```
+
+The ``cpu``, ``gpu``, and ``legacy-dgl`` extras are mutually exclusive; choose exactly one. Optional dependency groups can be added to the same command, for example:
+```shell
+uv sync --extra gpu --extra test --extra mces
 ```
 
 For WebUI dependencies, add the ``webui`` extra:
 ```shell
 uv sync --extra cpu --extra webui
 ```
+
+``scripts/check_install.sh`` checks that fresh ``cpu`` and ``gpu`` installs resolve to the expected torch and NumPy and do not include dgl.
 
 ## Demo <a name="demo"></a>
 To easily get started, you can run ICEBERG structural elucidation at the WebUI: http://iceberg-ms.mit.edu/.

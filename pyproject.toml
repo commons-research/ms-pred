@@ -14,7 +14,7 @@ authors = [
 ]
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 
 dependencies = [
     "scikit-learn",
@@ -35,51 +35,37 @@ dependencies = [
     "ray[tune]>=2.49.1",
     "seaborn",
     "platformdirs",
-    "torchdata<0.10",
-    "numpy>=2",
+    "numpy>=1.26",
     "linsatnet",
     "msbuddy",
     "lightgbm",
 ]
 
 [project.optional-dependencies]
-cpu = ["torch==2.6.0", "torchvision==0.21.0", "dgl", "torch-scatter", "torch-sparse", "torch-geometric"]
-cu124 = ["torch==2.6.0+cu124", "torchvision==0.21.0+cu124", "dgl", "torch-scatter", "torch-sparse", "torch-geometric"]
-cu118 = ["torch==2.6.0+cu118", "torchvision==0.21.0+cu118", "dgl", "torch-scatter", "torch-sparse", "torch-geometric"]
+# cpu and gpu install current torch (2.15) with NumPy 2 and no dgl; models not yet ported off
+# dgl (ADR 0001) need the legacy-dgl extra instead.
+cpu = ["torch==2.15.0", "numpy>=2"]
+gpu = ["torch==2.15.0+cu132", "numpy>=2"]
+# The last dgl wheel on PyPI (2.1.0) is built for torch <=2.2, NumPy 1.x and Python <=3.12, so
+# legacy-dgl only installs on Python 3.12. Its graphbolt module needs torchdata 0.7, pandas and
+# setuptools<70 at import. pyarrow 24+ needs NumPy 2 at runtime while ray needs pyarrow>=23.
+legacy-dgl = ["torch==2.2.1", "torchdata==0.7.1", "dgl==2.1.0", "numpy<2", "pyarrow>=23,<24", "pandas", "setuptools<70", "torch-scatter", "torch-sparse", "torch-geometric"]
 mces = ["myopic-mces>=1.1.0", "pulp[cbc]>=2.7"]
 test = ["pytest>=8", "pytest-xdist"]
 webui = ["flask>=3.0", "flask-login>=0.6", "werkzeug>=3.0", "pyyaml", "gunicorn>=21.0", "geoip2>=4.0", "asyncssh>=2.14,<2.24"]
 
 [tool.uv]
-conflicts = [[{ extra = "cpu" }, { extra = "cu124" }, { extra = "cu118" }]]
+conflicts = [[{ extra = "cpu" }, { extra = "gpu" }, { extra = "legacy-dgl" }]]
 
 [tool.uv.sources]
 pygmtools = { git = "https://github.com/Thinklab-SJTU/pygmtools.git" }
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
-    { index = "pytorch-cu124", extra = "cu124" },
-    { index = "pytorch-cu118", extra = "cu118" },
+    { index = "pytorch-cu132", extra = "gpu" },
+    { index = "pytorch-cpu", extra = "legacy-dgl" },
 ]
-torchvision = [
-    { index = "pytorch-cpu", extra = "cpu" },
-    { index = "pytorch-cu124", extra = "cu124" },
-    { index = "pytorch-cu118", extra = "cu118" },
-]
-torch-scatter = [
-    { index = "pyg-cpu", extra = "cpu" },
-    { index = "pyg-cu124", extra = "cu124" },
-    { index = "pyg-cu118", extra = "cu118" },
-]
-torch-sparse = [
-    { index = "pyg-cpu", extra = "cpu" },
-    { index = "pyg-cu124", extra = "cu124" },
-    { index = "pyg-cu118", extra = "cu118" },
-]
-dgl = [
-    { index = "dgl-cpu", extra = "cpu" },
-    { index = "dgl-cu124", extra = "cu124" },
-    { index = "dgl-cu118", extra = "cu118" },
-]
+torch-scatter = { index = "pyg-torch-2.2-cpu", extra = "legacy-dgl" }
+torch-sparse = { index = "pyg-torch-2.2-cpu", extra = "legacy-dgl" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -87,48 +73,13 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu124"
-url = "https://download.pytorch.org/whl/cu124"
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu118"
-url = "https://download.pytorch.org/whl/cu118"
-explicit = true
-
-[[tool.uv.index]]
-name = "dgl-cpu"
-url = "https://data.dgl.ai/wheels/torch-2.6/repo.html"
-format = "flat"
-explicit = true
-
-[[tool.uv.index]]
-name = "dgl-cu124"
-url = "https://data.dgl.ai/wheels/torch-2.6/cu124/repo.html"
-format = "flat"
-explicit = true
-
-[[tool.uv.index]]
-name = "dgl-cu118"
-url = "https://data.dgl.ai/wheels/torch-2.6/cu118/repo.html"
-format = "flat"
-explicit = true
-
-[[tool.uv.index]]
-name = "pyg-cpu"
-url = "https://data.pyg.org/whl/torch-2.6.0+cpu.html"
-format = "flat"
-explicit = true
-
-[[tool.uv.index]]
-name = "pyg-cu124"
-url = "https://data.pyg.org/whl/torch-2.6.0+cu124.html"
-format = "flat"
-explicit = true
-
-[[tool.uv.index]]
-name = "pyg-cu118"
-url = "https://data.pyg.org/whl/torch-2.6.0+cu118.html"
+name = "pyg-torch-2.2-cpu"
+url = "https://data.pyg.org/whl/torch-2.2.0+cpu.html"
 format = "flat"
 explicit = true
 

@@ -150,10 +150,12 @@ def test_malformed_metadata_is_rejected(bad):
 @pytest.mark.parametrize("kind", ["iceberg_gen", "iceberg_inten", "glacier"])
 def test_production_checkpoint_load_and_inference_guards(tmp_path, kind):
     if kind == "iceberg_gen":
+        pytest.importorskip("dgl")
         from ms_pred.iceberg.gen_model import FragGNN
         model = FragGNN(hidden_size=8, layers=1, set_layers=1)
         calls = [lambda m: m.predict_mol("CCO", 20, 47, adduct="[M-H]-")]
     elif kind == "iceberg_inten":
+        pytest.importorskip("dgl")
         from ms_pred.iceberg.inten_model import IntenGNN
         model = IntenGNN(hidden_size=8, gnn_layers=1, set_layers=1)
         calls = [lambda m: m.predict(None, None, None, None, None,
@@ -183,6 +185,7 @@ def test_production_checkpoint_load_and_inference_guards(tmp_path, kind):
 
 
 def test_iceberg_checks_both_weights_before_generation(monkeypatch):
+    pytest.importorskip("dgl")
     from ms_pred.iceberg.gen_model import FragGNN
     from ms_pred.iceberg.inten_model import IntenGNN
     from ms_pred.iceberg.joint_model import JointModel
@@ -213,10 +216,12 @@ def test_instrument_declaration_rejects_string_batch_and_encoded_inputs(instrume
 def test_production_instrument_guards(kind):
     conditions = dict(supported_adducts=["[M+H]+"], supported_instruments=["Orbitrap"])
     if kind == "iceberg_gen":
+        pytest.importorskip("dgl")
         from ms_pred.iceberg.gen_model import FragGNN
         model = FragGNN(hidden_size=8, layers=1, set_layers=1, **conditions)
         calls = [lambda: model.predict_mol("CCO", 20, 47, "[M+H]+", instrument="QTOF")]
     elif kind == "iceberg_inten":
+        pytest.importorskip("dgl")
         from ms_pred.iceberg.inten_model import IntenGNN
         model = IntenGNN(hidden_size=8, gnn_layers=1, set_layers=1, **conditions)
         calls = [lambda: model.predict(None, None, None, None, None,
