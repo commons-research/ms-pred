@@ -60,4 +60,4 @@ python tests/references/glacier/capture.py rwpe
 python tests/references/glacier/capture.py spectra --checkpoint weights/best.ckpt
 ```
 
-The parity test looks for the checkpoint at `weights/best.ckpt` (override with `GLACIER_MSG_CHECKPOINT`), is marked `slow`, and is skipped when the file is missing.
+The parity test looks for the checkpoint at `weights/best.ckpt` (override with `GLACIER_MASSSPECGYM_CHECKPOINT`), is marked `slow`, and is skipped when the file is missing.

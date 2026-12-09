@@ -13,13 +13,15 @@ import pandas as pd
 import pytest
 from rdkit import Chem
 
+pytest.importorskip("torch")
+
 from ms_pred.glacier.dataset import TreeProcessor
 
 REFERENCE_DIR = Path(__file__).parent / "references" / "glacier"
 
-# MassSpecGym GLACIER checkpoint; override the location with GLACIER_MSG_CHECKPOINT.
+# MassSpecGym GLACIER checkpoint; override the location with GLACIER_MASSSPECGYM_CHECKPOINT.
 CHECKPOINT = Path(
-    os.environ.get("GLACIER_MSG_CHECKPOINT", Path(__file__).parents[1] / "weights" / "best.ckpt")
+    os.environ.get("GLACIER_MASSSPECGYM_CHECKPOINT", Path(__file__).parents[1] / "weights" / "best.ckpt")
 )
 
 # pe_embed_k of the MassSpecGym GLACIER checkpoint.
@@ -40,7 +42,7 @@ _SPECTRA_CASES = [
 
 
 @pytest.fixture(scope="module")
-def glacier_msg_model():
+def massspecgym_model():
     if not CHECKPOINT.exists():
         pytest.skip(f"GLACIER MassSpecGym checkpoint not found at {CHECKPOINT}")
     import torch
@@ -58,8 +60,8 @@ def glacier_msg_model():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("molecule,expected", _SPECTRA_CASES, ids=[row.name for row, _ in _SPECTRA_CASES])
-def test_msg_checkpoint_predicts_reference_spectrum(glacier_msg_model, molecule, expected):
-    spec = glacier_msg_model.predict_mol(
+def test_massspecgym_checkpoint_predicts_reference_spectrum(massspecgym_model, molecule, expected):
+    spec = massspecgym_model.predict_mol(
         molecule.smiles, float(molecule.collision_energy), molecule.adduct, "cpu", instrument=molecule.instrument
     )["spec"].numpy()
     predicted = pd.Series(spec[:, 1]).groupby(np.round(spec[:, 0], MZ_DECIMALS)).sum()

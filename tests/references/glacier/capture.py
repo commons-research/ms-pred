@@ -43,7 +43,9 @@ RWPE_SMILES = [
     "CC(=O)Oc1ccccc1C(=O)O",  # aspirin
 ]
 
-# (name, SMILES, collision energy, instrument); all predicted as [M+H]+.
+ADDUCT = "[M+H]+"
+
+# (name, SMILES, collision energy, instrument); all predicted as ADDUCT.
 SPECTRA_MOLECULES = [
     ("aspirin", "CC(=O)Oc1ccccc1C(=O)O", 20.0, "Orbitrap"),
     ("caffeine", "Cn1cnc2c1c(=O)n(C)c(=O)n2C", 30.0, "Orbitrap"),
@@ -88,8 +90,8 @@ def capture_spectra(checkpoint: Path) -> None:
     molecules, peaks = [], []
     for name, smi, ce, instrument in SPECTRA_MOLECULES:
         canonical = Chem.MolToSmiles(Chem.RemoveHs(Chem.MolFromSmiles(smi)))
-        molecules.append((name, canonical, "[M+H]+", instrument, ce))
-        spec = model.predict_mol(canonical, ce, "[M+H]+", "cpu", instrument=instrument)["spec"].numpy()
+        molecules.append((name, canonical, ADDUCT, instrument, ce))
+        spec = model.predict_mol(canonical, ce, ADDUCT, "cpu", instrument=instrument)["spec"].numpy()
         merged = pd.Series(spec[:, 1]).groupby(np.round(spec[:, 0], MZ_DECIMALS)).sum()
         peaks.extend((name, mz, inten) for mz, inten in merged[merged >= INTENSITY_FLOOR].items())
     pd.DataFrame(molecules, columns=["name", "smiles", "adduct", "instrument", "collision_energy"]).to_csv(
@@ -102,14 +104,14 @@ def capture_spectra(checkpoint: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="what", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("rwpe")
     spectra = sub.add_parser("spectra")
     spectra.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args()
 
     torch.set_num_threads(1)
-    if args.what == "rwpe":
+    if args.command == "rwpe":
         capture_rwpe()
     else:
         capture_spectra(args.checkpoint)
