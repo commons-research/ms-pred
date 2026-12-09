@@ -388,6 +388,14 @@ ms-pred glacier train --config configs/glacier/train_nist20.yaml --seed 1
 
 The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags (and `MS_PRED_DATA_ROOT`) override the YAML. `--supported-adducts` and `--supported-instruments` are required. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
 
+To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, written to `results/glacier_finetune/<dataset>/<split>_seed<N>/`):
+
+```sh
+ms-pred glacier finetune --config configs/glacier/finetune_nist20.yaml --seed 1
+```
+
+`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and supported adducts and instruments come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings work like `glacier train`. Run `ms-pred glacier finetune --help` for all options.
+
 To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
 
 ```sh

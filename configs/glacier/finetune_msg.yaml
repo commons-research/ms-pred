@@ -1,0 +1,6 @@
+# ms-pred glacier finetune --config configs/glacier/finetune_msg.yaml
+# MassSpecGym Contrastive fine-tuning: values that differ from the NIST20 defaults.
+checkpoint: results/glacier/msg/split_seed1/best.ckpt
+dataset: msg
+split: split
+accumulate_grad_batches: 1

@@ -113,6 +113,40 @@ def config_options(*config_classes):
     return decorator
 
 
+_EXPLICIT = {ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT}
+
+
+def _fixed_param(name: str) -> str:
+    return f"fixed_{name}"
+
+
+def fixed_options(config_cls):
+    """Decorate a click command with hidden flags for fields of ``config_cls`` that it does not accept.
+
+    The flags exist only so that :func:`reject_fixed` can name them; the values are ignored.
+    """
+    options = []
+    for field, tp in _fields(config_cls):
+        flag = field.name.replace("_", "-")
+        decls = [f"--{flag}/--no-{flag}"] if tp is bool else [f"--{flag}"]
+        options.append(click.option(*decls, _fixed_param(field.name), hidden=True, default=None))
+
+    def decorator(command):
+        for option in reversed(options):
+            command = option(command)
+        return command
+
+    return decorator
+
+
+def reject_fixed(ctx: click.Context, yaml_values: dict, config_cls, reason: str) -> None:
+    """Raise :class:`ConfigError` if a flag or YAML key sets a field of ``config_cls``."""
+    given = [f.name for f in dataclasses.fields(config_cls)
+             if f.name in yaml_values or ctx.get_parameter_source(_fixed_param(f.name)) in _EXPLICIT]
+    if given:
+        raise ConfigError(f"{reason} Remove: {', '.join(given)}.")
+
+
 def _yaml_value(name: str, value, tp):
     """Check a YAML value against a field type; return it in the field's type."""
     def wrong(expected):
@@ -175,10 +209,9 @@ def resolve_configs(ctx: click.Context, yaml_values: dict, *config_classes):
         hints = [f"{key!r} (did you mean {match[0]!r}?)" if (match := difflib.get_close_matches(key, known, 1))
                  else repr(key) for key in unknown]
         raise ConfigError(f"Unknown config key(s): {', '.join(hints)}.")
-    explicit = {ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT}
     values = {cls: {} for cls in config_classes}
     for name, (cls, field, tp) in known.items():
-        if ctx.get_parameter_source(name) in explicit:
+        if ctx.get_parameter_source(name) in _EXPLICIT:
             values[cls][name] = ctx.params[name]
         elif name in yaml_values:
             values[cls][name] = _yaml_value(name, yaml_values[name], tp)

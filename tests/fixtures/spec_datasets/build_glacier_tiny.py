@@ -6,11 +6,14 @@ The output is committed. Each tree is a MAGMA fragmentation of the molecule (the
 ``FragmentEngine`` that ``ms_pred.magma.run_magma`` uses) in the JSON layout that
 ``data_scripts/dag/add_dag_intens.py --magma-output`` writes. The spectrum (``raw_spec``)
 is synthetic: the [M+H]+ m/z of the lowest-score fragments, with decreasing intensities.
+``pubchem_formulae_inchikey.hdf5`` is a PubChem formula map for Contrastive fine-tuning decoys,
+holding isomers for one formula so that both decoy sources (PubChem and mutation) are exercised.
 """
 import json
 from pathlib import Path
 
 import pandas as pd
+from rdkit import Chem
 
 import ms_pred.common as common
 import ms_pred.magma.fragmentation as fragmentation
@@ -29,6 +32,7 @@ MOLECULES = {  # spec: (smiles, fold)
     "tiny_07": ("COC1=CC=C(C=C1)C=CC(=O)O", "test"),
     "tiny_08": ("CC1=CC(=O)OC2=CC(O)=CC=C12", "test"),
 }
+PUBCHEM_ISOMERS = ("CC(=O)NC1=CC=CC=C1O", "COC(=O)C1=CC=C(N)C=C1", "NC1=CC=C(C=C1)CC(=O)O")  # of tiny_04
 
 
 def tree(smiles: str, collision_energy: str) -> dict:
@@ -62,6 +66,18 @@ def main():
                 h5.write_str(f"{spec}_collision {ce}", json.dumps(tree(smiles, ce)))
     finally:
         h5.close()
+
+    by_formula = {}
+    for smiles in PUBCHEM_ISOMERS:
+        mol = Chem.MolFromSmiles(smiles)
+        by_formula.setdefault(common.uncharged_formula(mol, mol_type="mol"), []).append(
+            [smiles, Chem.MolToInchiKey(mol)])
+    pubchem = common.HDF5Dataset(ROOT / "pubchem_formulae_inchikey.hdf5", mode="w")
+    try:
+        for formula, isomers in by_formula.items():
+            pubchem.write_str(formula, json.dumps(isomers))
+    finally:
+        pubchem.close()
 
 
 if __name__ == "__main__":

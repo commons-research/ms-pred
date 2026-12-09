@@ -1,0 +1,3 @@
+# ms-pred glacier finetune --config configs/glacier/finetune_nist20.yaml
+# The defaults are the NIST20 Contrastive fine-tuning settings; architecture comes from the checkpoint.
+checkpoint: results/glacier/nist20/split_1_seed1/best.ckpt
