@@ -394,7 +394,7 @@ To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, w
 ms-pred glacier finetune --config configs/glacier/finetune_nist20.yaml --seed 1
 ```
 
-`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and supported adducts and instruments come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings work like `glacier train`. Run `ms-pred glacier finetune --help` for all options.
+`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and supported adducts and instruments come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings are configured like for `glacier train`. Run `ms-pred glacier finetune --help` for all options.
 
 To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
 

@@ -11,13 +11,15 @@ from pytorch_lightning.callbacks.model_checkpoint import ModelCheckpoint
 from torch.utils.data import DataLoader
 
 import ms_pred.common as common
-from ms_pred.glacier.config import GlacierFinetuneConfig, GlacierModelConfig, GlacierTrainConfig, RunConfig
+from ms_pred.glacier.config import GlacierFinetuneConfig, GlacierModelConfig, GlacierTrainConfig
 from ms_pred.glacier.dataset import IntenContrDataset, IntenDataset, TreeProcessor
 from ms_pred.glacier.model import GlacierModel
 
+_RunConfig = GlacierTrainConfig | GlacierFinetuneConfig
 
-def split_loaders(config: RunConfig, tree_processor: TreeProcessor, embed_elem_group: bool,
-                  dataset_cls=IntenDataset, fold_kwargs=({}, {}, {})):
+
+def _split_loaders(config: _RunConfig, tree_processor: TreeProcessor, embed_elem_group: bool,
+                   dataset_cls=IntenDataset, fold_kwargs=({}, {}, {})):
     """Train, val and test loaders of ``dataset_cls`` over the config's split; ``fold_kwargs`` per fold.
 
     Returns the loaders and the train dataset.
@@ -45,8 +47,8 @@ def split_loaders(config: RunConfig, tree_processor: TreeProcessor, embed_elem_g
     return loaders, datasets[0]
 
 
-def fit_and_test(model: GlacierModel, config: RunConfig, loaders, *, patience: int, fast_dev_run: bool,
-                 overfit_batches: float) -> Path:
+def _fit_and_test(model: GlacierModel, config: _RunConfig, loaders, *, patience: int, fast_dev_run: bool,
+                  overfit_batches: float) -> Path:
     """Fit ``model`` into ``config.run_dir``, test the best checkpoint and return its path."""
     run_dir = config.run_dir
     train_loader, val_loader, test_loader = loaders
@@ -88,7 +90,7 @@ def train(model_config: GlacierModelConfig, config: GlacierTrainConfig, *, fast_
 
     tree_processor = TreeProcessor(pe_embed_k=model_config.pe_embed_k, embed_elem_group=model_config.embed_elem_group,
                                    multi_hop_max_dist=model_config.multi_hop_max_dist)
-    loaders, train_dataset = split_loaders(config, tree_processor, model_config.embed_elem_group)
+    loaders, train_dataset = _split_loaders(config, tree_processor, model_config.embed_elem_group)
     model = GlacierModel(
         **asdict(model_config), node_feats=train_dataset.get_node_feats(), edge_feats=tree_processor.get_edge_feats(),
         lr=config.learning_rate, lr_decay_rate=config.lr_decay_rate, weight_decay=config.weight_decay,
@@ -97,8 +99,8 @@ def train(model_config: GlacierModelConfig, config: GlacierTrainConfig, *, fast_
         inten_weight=config.inten_weight, frag_weight=config.frag_weight, inten_loss_fn=config.inten_loss_fn,
         supported_adducts=list(config.supported_adducts), supported_instruments=list(config.supported_instruments),
     )
-    return fit_and_test(model, config, loaders, patience=5, fast_dev_run=fast_dev_run,
-                        overfit_batches=overfit_batches)
+    return _fit_and_test(model, config, loaders, patience=5, fast_dev_run=fast_dev_run,
+                         overfit_batches=overfit_batches)
 
 
 def finetune(config: GlacierFinetuneConfig, *, fast_dev_run: bool = False, overfit_batches: float = 0.0) -> Path:
@@ -114,8 +116,8 @@ def finetune(config: GlacierFinetuneConfig, *, fast_dev_run: bool = False, overf
     model = GlacierModel.load_from_checkpoint(
         config.checkpoint, map_location="cpu",
         lr=config.learning_rate, lr_decay_rate=config.lr_decay_rate, weight_decay=config.weight_decay,
-        warmup=config.warmup, contr_loss_fn=config.contr_loss_fn, contr_weight=config.contr_weight,
-        contr_threshold=config.contr_threshold, binned_targs=config.binned_targs, upper_limit=config.upper_limit,
+        warmup=config.warmup, contr_loss_fn=config.contrastive_loss_fn, contr_weight=config.contrastive_weight,
+        contr_threshold=config.contrastive_threshold, sk_tau=config.sinkhorn_tau, upper_limit=config.upper_limit,
     )
     logging.info(f"Fine-tuning {config.checkpoint}")
     hparams = model.hparams
@@ -125,7 +127,7 @@ def finetune(config: GlacierFinetuneConfig, *, fast_dev_run: bool = False, overf
                   filter_decoys_by_retrieval_inchikey=config.filter_decoys_by_retrieval_inchikey,
                   retrieval_inchikey_tsv=config.retrieval_inchikey_tsv)
     fixed = dict(decoys, num_decoys=config.num_fixed_decoys, fix_decoys=True)
-    loaders, _ = split_loaders(config, tree_processor, hparams.embed_elem_group, IntenContrDataset,
-                               (dict(decoys, num_decoys=config.num_decoys), fixed, fixed))
-    return fit_and_test(model, config, loaders, patience=3, fast_dev_run=fast_dev_run,
-                        overfit_batches=overfit_batches)
+    loaders, _ = _split_loaders(config, tree_processor, hparams.embed_elem_group, IntenContrDataset,
+                                (dict(decoys, num_decoys=config.num_decoys), fixed, fixed))
+    return _fit_and_test(model, config, loaders, patience=3, fast_dev_run=fast_dev_run,
+                         overfit_batches=overfit_batches)

@@ -83,9 +83,13 @@ def _default(field):
     return field.default if field.default is not dataclasses.MISSING else field.default_factory()
 
 
+def _flag(field, tp) -> str:
+    flag = field.name.replace("_", "-")
+    return f"--{flag}/--no-{flag}" if tp is bool else f"--{flag}"
+
+
 def _option(field, tp):
     """Return a click option decorator for one config field."""
-    flag = field.name.replace("_", "-")
     attrs = {"help": field.metadata.get("help"), "envvar": field.metadata.get("envvar"),
              "show_envvar": bool(field.metadata.get("envvar"))}
     if _has_default(field):
@@ -93,8 +97,18 @@ def _option(field, tp):
     else:
         attrs["help"] = f"{attrs['help'] or ''} [required]".strip()
     if tp is bool:
-        return click.option(f"--{flag}/--no-{flag}", field.name, **attrs)
-    return click.option(f"--{flag}", field.name, type=_click_type(tp), multiple=_is_str_tuple(tp), **attrs)
+        return click.option(_flag(field, tp), field.name, **attrs)
+    return click.option(_flag(field, tp), field.name, type=_click_type(tp), multiple=_is_str_tuple(tp), **attrs)
+
+
+def stack_options(options):
+    """Combine click option decorators into one, listed in ``--help`` in the given order."""
+    def decorator(command):
+        for option in reversed(options):
+            command = option(command)
+        return command
+
+    return decorator
 
 
 def config_options(*config_classes):
@@ -103,14 +117,7 @@ def config_options(*config_classes):
     duplicates = {n for n in names if names.count(n) > 1}
     if duplicates:
         raise ValueError(f"Config fields defined more than once: {sorted(duplicates)}.")
-    options = [_option(f, tp) for cls in config_classes for f, tp in _fields(cls)]
-
-    def decorator(command):
-        for option in reversed(options):
-            command = option(command)
-        return command
-
-    return decorator
+    return stack_options([_option(f, tp) for cls in config_classes for f, tp in _fields(cls)])
 
 
 _EXPLICIT = {ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT}
@@ -125,18 +132,8 @@ def fixed_options(config_cls):
 
     The flags exist only so that :func:`reject_fixed` can name them; the values are ignored.
     """
-    options = []
-    for field, tp in _fields(config_cls):
-        flag = field.name.replace("_", "-")
-        decls = [f"--{flag}/--no-{flag}"] if tp is bool else [f"--{flag}"]
-        options.append(click.option(*decls, _fixed_param(field.name), hidden=True, default=None))
-
-    def decorator(command):
-        for option in reversed(options):
-            command = option(command)
-        return command
-
-    return decorator
+    return stack_options([click.option(_flag(f, tp), _fixed_param(f.name), hidden=True, default=None)
+                          for f, tp in _fields(config_cls)])
 
 
 def reject_fixed(ctx: click.Context, yaml_values: dict, config_cls, reason: str) -> None:

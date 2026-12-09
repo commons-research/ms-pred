@@ -34,7 +34,7 @@ def run_dir(tmp_path):
 def test_finetune_uses_checkpoint_architecture_and_configured_optimizer(tmp_path, pretrained):
     result = finetune(tmp_path, "--checkpoint", str(pretrained), "--fast-dev-run", "--learning-rate", "0.003",
                       "--weight-decay", "0.01", "--lr-decay-rate", "0.5", "--warmup", "7",
-                      "--contr-loss-fn", "cosine")
+                      "--contrastive-loss-fn", "cosine", "--sinkhorn-tau", "0.2")
     assert result.exit_code == 0, result.output
     run = run_dir(tmp_path)
     config = yaml.safe_load((run / "config.yaml").read_text())
@@ -47,6 +47,7 @@ def test_finetune_uses_checkpoint_architecture_and_configured_optimizer(tmp_path
     hparams = saved["hyper_parameters"]
     assert (hparams["hidden_size"], hparams["pe_embed_k"]) == (8, 14)
     assert (hparams["lr_decay_rate"], hparams["warmup"], hparams["contr_loss_fn"]) == (0.5, 7, "cosine")
+    assert hparams["sk_tau"] == 0.2
     assert saved["training_metadata"]["supported_adducts"] == ["[M+H]+"]
 
     from ms_pred.glacier.model import GlacierModel
@@ -81,5 +82,5 @@ def test_checkpoint_is_required(tmp_path):
 def test_help_hides_architecture_settings():
     result = CliRunner().invoke(main, ["glacier", "finetune", "--help"], terminal_width=200)
     assert result.exit_code == 0
-    assert "--contr-threshold FLOAT" in result.output
+    assert "--contrastive-threshold FLOAT" in result.output
     assert "--hidden-size" not in result.output

@@ -1,10 +1,11 @@
 """GLACIER config dataclasses: the only source of GLACIER training defaults (ADR-0002).
 
-Defaults are the settings of the NIST20 Pretraining used for the published GLACIER results.
+Defaults are the NIST20 settings used for the published GLACIER results: Pretraining in
+``GlacierModelConfig``/``GlacierTrainConfig``, Contrastive fine-tuning in ``GlacierFinetuneConfig``.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 
 def _help(text: str, **metadata):
@@ -38,12 +39,11 @@ class GlacierModelConfig:
     encode_forms: bool = field(default=True, metadata=_help("Encode fragment formulae."))
     enable_aux_loss: bool = field(default=True, metadata=_help("Add the auxiliary fragment loss."))
     enable_decoder_norm: bool = field(default=False, metadata=_help("Normalize decoder outputs."))
-    sk_tau: float = field(default=0.05, metadata=_help("Sinkhorn temperature."))
     linsat_tau: float = field(default=15.0, metadata=_help("LinSAT temperature."))
 
 
 @dataclass(frozen=True, kw_only=True)
-class RunConfig:
+class _GlacierRunSettings:
     """Data and trainer settings shared by Pretraining and Contrastive fine-tuning."""
 
     dataset: str = field(default="nist20", metadata=_help("Dataset directory under --data-root."))
@@ -66,7 +66,7 @@ class RunConfig:
     devices: int | Literal["auto"] = field(default="auto", metadata=_help(
         "Number of devices, or auto (every GPU, or one CPU process)."))
 
-    _run_folder = "glacier"
+    _run_folder: ClassVar[str]
 
     @property
     def run_dir(self) -> Path:
@@ -74,8 +74,10 @@ class RunConfig:
 
 
 @dataclass(frozen=True, kw_only=True)
-class GlacierTrainConfig(RunConfig):
+class GlacierTrainConfig(_GlacierRunSettings):
     """Pretraining: data, optimizer, schedule, loss weights and trainer settings."""
+
+    _run_folder = "glacier"
 
     supported_adducts: tuple[str, ...] = field(metadata=_help(
         "Adduct the checkpoint is declared to support; repeat for several. Saved in the checkpoint."))
@@ -101,7 +103,7 @@ class GlacierTrainConfig(RunConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GlacierFinetuneConfig(RunConfig):
+class GlacierFinetuneConfig(_GlacierRunSettings):
     """Contrastive fine-tuning: optimizer, decoy and contrastive settings.
 
     Architecture, featurization and support declarations come from the pretrained checkpoint.
@@ -128,13 +130,15 @@ class GlacierFinetuneConfig(RunConfig):
     retrieval_inchikey_tsv: Path = field(
         default=Path("data/spec_datasets/nist20/retrieval/cands_df_split_1_50.tsv"),
         metadata=_help("Retrieval candidates TSV with an inchikey column, for decoy filtering."))
-    contr_loss_fn: Literal["cosine", "entropy"] = field(default="entropy", metadata=_help(
+    contrastive_loss_fn: Literal["cosine", "entropy"] = field(default="entropy", metadata=_help(
         "Spectrum loss used to rank the target against its decoys."))
-    contr_weight: float = field(default=1.0, metadata=_help("Contrastive loss weight."))
-    contr_threshold: float = field(default=0.4, metadata=_help(
+    contrastive_weight: float = field(default=1.0, metadata=_help("Contrastive loss weight."))
+    contrastive_threshold: float = field(default=0.4, metadata=_help(
         "Shift of the contrastive loss -log(p_top1 + threshold); it is zero once p_top1 >= 1 - threshold."))
-    binned_targs: bool = field(default=True, metadata=_help("Compare spectra as binned targets."))
-    upper_limit: int = field(default=1500, metadata=_help("Upper m/z of the binned spectrum."))
+    sinkhorn_tau: float = field(default=0.05, metadata=_help(
+        "Sinkhorn temperature of the target-vs-decoys ranking."))
+    upper_limit: int = field(default=1500, metadata=_help(
+        "Upper m/z of the binned spectrum compared in the loss, split into the checkpoint's num_bins."))
 
     _run_folder = "glacier_finetune"
 

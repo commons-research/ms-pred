@@ -9,7 +9,7 @@ from pathlib import Path
 import click
 
 from ms_pred.config_cli import (config_options, fixed_options, read_config_yaml, reject_fixed, resolve_configs,
-                                write_config_yaml)
+                                stack_options, write_config_yaml)
 from ms_pred.glacier.config import GlacierFinetuneConfig, GlacierModelConfig, GlacierTrainConfig
 
 _EXISTING_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
@@ -20,20 +20,16 @@ def glacier():
     """GLACIER: single-stage multi-breakpoint fragment and intensity prediction."""
 
 
-def _run_options(command):
-    """Options shared by the commands that train one Run."""
-    for option in reversed([
-        click.option("--config", "config_path", type=_EXISTING_FILE, default=None,
-                     help="YAML of config values that differ from the defaults; command-line flags override it."),
-        click.option("--overwrite/--no-overwrite", default=False, show_default=True,
-                     help="Replace an existing Run directory."),
-        click.option("--fast-dev-run/--no-fast-dev-run", default=False, show_default=True,
-                     help="Lightning fast_dev_run: one train, val and test batch; saves those weights as best.ckpt."),
-        click.option("--overfit-batches", type=click.FloatRange(min=0), default=0.0, show_default=True,
-                     help="Lightning overfit_batches: train on this many batches (or this fraction if < 1)."),
-    ]):
-        command = option(command)
-    return command
+_run_options = stack_options([  # shared by the commands that train one Run
+    click.option("--config", "config_path", type=_EXISTING_FILE, default=None,
+                 help="YAML of config values that differ from the defaults; command-line flags override it."),
+    click.option("--overwrite/--no-overwrite", default=False, show_default=True,
+                 help="Replace an existing Run directory."),
+    click.option("--fast-dev-run/--no-fast-dev-run", default=False, show_default=True,
+                 help="Lightning fast_dev_run: one train, val and test batch; saves those weights as best.ckpt."),
+    click.option("--overfit-batches", type=click.FloatRange(min=0), default=0.0, show_default=True,
+                 help="Lightning overfit_batches: train on this many batches (or this fraction if < 1)."),
+])
 
 
 def _create_run_dir(run_dir: Path, overwrite: bool, *configs) -> None:
