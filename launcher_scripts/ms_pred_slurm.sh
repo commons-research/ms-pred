@@ -10,7 +10,8 @@
 # Runs one `ms-pred` call; the arguments after the script name are passed to it unchanged:
 #   sbatch launcher_scripts/ms_pred_slurm.sh glacier train --config configs/glacier/train_nist20.yaml --seed 1
 # Adjust the #SBATCH lines (partition, GPU type and count) for your cluster; flags given to sbatch
-# override them. Expects the project environment in .venv (`uv sync --extra gpu`); set
+# override them. Submit from the repository root after `mkdir -p logs` (Slurm does not create the
+# --output directory). Expects the project environment in .venv (`uv sync --extra gpu`); set
 # MS_PRED_VENV to use another one. See launcher_scripts/glacier_seeds_splits.sh for a sweep.
 
 set -euo pipefail

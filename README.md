@@ -416,6 +416,7 @@ This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spec
 On a Slurm cluster, `launcher_scripts/ms_pred_slurm.sh` wraps one `ms-pred` call; everything after the script name is passed to `ms-pred`:
 
 ```sh
+mkdir -p logs
 sbatch launcher_scripts/ms_pred_slurm.sh glacier train --config configs/glacier/train_nist20.yaml --seed 1
 ```
 
