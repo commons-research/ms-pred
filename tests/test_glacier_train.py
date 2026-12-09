@@ -8,6 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from ms_pred.cli import main
+from tests._devices import CPU
 
 torch = pytest.importorskip("torch")
 
@@ -16,13 +17,11 @@ DECLARATIONS = ["--supported-adducts", "[M+H]+", "--supported-instruments", "Orb
 TINY = ["--hidden-size", "8", "--graphormer-layers", "1", "--frag-decoder-layers", "1",
         "--inten-encoder-layers", "0", "--inten-decoder-layers", "1", "--max-breakpoints", "4",
         "--num-workers", "0", "--batch-size", "4"]
-ON_CPU = ["--accelerator", "cpu"]
-ON_GPU = ["--accelerator", "gpu", "--devices", "1"]
 
 
-def train(tmp_path, *args, declarations=DECLARATIONS, device=ON_CPU):
+def train(tmp_path, *args, declarations=DECLARATIONS, device=CPU):
     command = ["glacier", "train", "--data-root", str(DATA_ROOT), "--dataset", "glacier_tiny",
-               "--results-root", str(tmp_path / "results"), *TINY, *device, *declarations, *args]
+               "--results-root", str(tmp_path / "results"), *TINY, *device.trainer_flags, *declarations, *args]
     return CliRunner().invoke(main, command)
 
 
@@ -70,7 +69,7 @@ def test_flags_override_yaml_which_overrides_defaults(tmp_path):
 
 def test_data_root_comes_from_the_environment(tmp_path):
     command = ["glacier", "train", "--dataset", "glacier_tiny", "--results-root", str(tmp_path / "results"),
-               *TINY, *ON_CPU, *DECLARATIONS, "--fast-dev-run"]
+               *TINY, *CPU.trainer_flags, *DECLARATIONS, "--fast-dev-run"]
     result = CliRunner().invoke(main, command, env={"MS_PRED_DATA_ROOT": str(DATA_ROOT)})
     assert result.exit_code == 0, result.output
     assert yaml.safe_load((run_dir(tmp_path) / "config.yaml").read_text())["data_root"] == str(DATA_ROOT)
@@ -101,7 +100,8 @@ def test_existing_run_directory_needs_overwrite(tmp_path):
 def test_two_process_run_keeps_rank_zero_run_directory(tmp_path):
     """Lightning re-runs the command for rank 1; that rank must not trip the Run-directory guard."""
     command = [sys.executable, "-m", "ms_pred", "glacier", "train", "--data-root", str(DATA_ROOT),
-               "--dataset", "glacier_tiny", "--results-root", str(tmp_path / "results"), *TINY, *ON_CPU, *DECLARATIONS,
+               "--dataset", "glacier_tiny", "--results-root", str(tmp_path / "results"), *TINY,
+               *CPU.trainer_flags, *DECLARATIONS,
                "--devices", "2", "--fast-dev-run"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=tmp_path)
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]

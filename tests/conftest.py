@@ -5,6 +5,8 @@ import random
 import numpy as np
 import pytest
 
+from tests._devices import CPU, GPU
+
 
 def _seed_all(seed: int = 0) -> None:
     random.seed(seed)
@@ -30,6 +32,16 @@ except ImportError:
 def _reseed_each_test():
     _seed_all(0)
     yield
+
+
+@pytest.fixture(scope="module", params=[pytest.param(CPU, id="cpu"), pytest.param(GPU, id="gpu", marks=pytest.mark.gpu)])
+def device(request):
+    """Each device a GLACIER command-line test runs on; see ``tests/_devices.py``."""
+    if request.param is GPU:
+        torch = pytest.importorskip("torch")
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA not available on this host")
+    return request.param
 
 
 @pytest.fixture

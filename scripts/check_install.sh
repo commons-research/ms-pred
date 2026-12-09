@@ -3,10 +3,12 @@
 #
 # For each extra, runs `uv sync` into a fresh virtual environment and checks that it
 # provides torch 2.15 for the expected backend (CUDA visible for gpu), NumPy 2, an importable
-# GLACIER, no dgl, and a working `ms-pred glacier --help`. It then runs, on that extra's device,
-# the end-to-end command-line test (train -> finetune -> predict -> retrieve) and the parity
-# test against the MassSpecGym checkpoint (skipped when weights/best.ckpt is missing).
+# GLACIER, no dgl, and a working `ms-pred glacier --help`. It then runs the GLACIER command-line
+# tests, including the end-to-end test (train -> finetune -> predict -> retrieve), and the parity
+# test against the MassSpecGym checkpoint, on CPU and, for gpu, also on the GPU.
 # Also checks that uv refuses to combine either extra with legacy-dgl.
+#
+# Needs the MassSpecGym GLACIER checkpoint at weights/best.ckpt or $GLACIER_MASSSPECGYM_CHECKPOINT.
 #
 # Usage: scripts/check_install.sh [cpu|gpu]...   (default: cpu gpu)
 set -euo pipefail
@@ -16,13 +18,19 @@ cd "$(dirname "$0")/.."
 extras=("$@")
 [[ ${#extras[@]} -gt 0 ]] || extras=(cpu gpu)
 
+checkpoint=${GLACIER_MASSSPECGYM_CHECKPOINT:-weights/best.ckpt}
+if [[ ! -f "$checkpoint" ]]; then
+    echo "MassSpecGym GLACIER checkpoint not found at $checkpoint; the parity test needs it (see README)." >&2
+    exit 2
+fi
+
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 
 for extra in "${extras[@]}"; do
     case "$extra" in
-        cpu) expected_torch=2.15.0+cpu marker="not gpu" ;;
-        gpu) expected_torch=2.15.0+cu132 marker="gpu" ;;
+        cpu) expected_torch=2.15.0+cpu ;;
+        gpu) expected_torch=2.15.0+cu132 ;;
         *) echo "unknown extra: $extra" >&2; exit 2 ;;
     esac
 
@@ -56,9 +64,9 @@ PY
     "$env_dir/bin/ms-pred" glacier --help >/dev/null
     echo "ok"
 
-    echo "== $extra: end-to-end and parity tests (-m '$marker')"
-    "$env_dir/bin/python" -m pytest -p no:cacheprovider -m "$marker" \
-        tests/test_glacier_pipeline.py tests/test_glacier_references.py
+    echo "== $extra: GLACIER command-line and parity tests"
+    "$env_dir/bin/python" -m pytest -p no:cacheprovider tests/test_cli.py tests/test_glacier_train.py \
+        tests/test_glacier_finetune.py tests/test_glacier_pipeline.py tests/test_glacier_references.py
 
     echo "== $extra: uv must refuse --extra $extra --extra legacy-dgl"
     refusal=$(UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --dry-run --extra "$extra" --extra legacy-dgl 2>&1 || true)

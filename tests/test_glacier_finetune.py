@@ -5,7 +5,8 @@ import yaml
 from click.testing import CliRunner
 
 from ms_pred.cli import main
-from tests.test_glacier_train import DATA_ROOT, ON_CPU, train
+from tests._devices import CPU
+from tests.test_glacier_train import DATA_ROOT, train
 
 torch = pytest.importorskip("torch")
 
@@ -23,9 +24,9 @@ def pretrained(tmp_path_factory):
     return tmp_path / "results" / "glacier" / "glacier_tiny" / "split_1_seed1" / "best.ckpt"
 
 
-def finetune(tmp_path, *args, device=ON_CPU):
+def finetune(tmp_path, *args, device=CPU):
     command = ["glacier", "finetune", "--data-root", str(DATA_ROOT), "--dataset", "glacier_tiny",
-               "--results-root", str(tmp_path / "results"), *SMALL, *device, *args]
+               "--results-root", str(tmp_path / "results"), *SMALL, *device.trainer_flags, *args]
     return CliRunner().invoke(main, command)
 
 
