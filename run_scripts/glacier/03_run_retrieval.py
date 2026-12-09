@@ -4,7 +4,6 @@ import subprocess
 import json
 import math
 
-pred_file = "src/ms_pred/glacier/predict_smis_joint.py"
 retrieve_file = "src/ms_pred/retrieval/retrieval_benchmark.py"
 subform_name = "no_subform"
 devices = [0, 1]
@@ -100,23 +99,18 @@ for test_entry in test_entries:
     clear_prediction_outputs(save_dir, pred_filename)
     num_gpu_workers = len(devices)
     num_cpu_workers = max(1, math.ceil(total_num_cpu_workers / max(1, num_gpu_workers)))
-    cmd = f"""python {pred_file} \\
+    cmd = f"""ms-pred glacier predict \\
     --batch-size {batch_size} \\
-    --dataset-name {dataset} \\
-    --sparse-out \\
     --sparse-k 100 \\
-    --num-h5-chunks {num_h5_chunks} \
-    --local-write-dir {local_write_dir} \
-    --split-name {split}.tsv \\
+    --num-h5-chunks {num_h5_chunks} \\
+    --local-write-dir {local_write_dir} \\
     --checkpoint {joint_model} \\
     --save-dir {save_dir} \\
-    --dataset-labels {labels} \\
+    --labels {labels} \\
     --num-cpu-workers {num_cpu_workers} \\
     --num-gpu-workers {num_gpu_workers} \\
     --gpu \\
     """
-    if binned_out:
-        cmd += "--binned-out"
     device_str = f"CUDA_VISIBLE_DEVICES={vis_devices}"
     cmd = f"{device_str} {cmd}"
     print(cmd + "\n")

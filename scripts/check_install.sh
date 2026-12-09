@@ -33,7 +33,7 @@ import sys
 import numpy
 import torch
 
-import ms_pred.glacier.joint_model  # noqa: F401  GLACIER must import without dgl
+import ms_pred.glacier.model  # noqa: F401  GLACIER must import without dgl
 
 expected_torch = sys.argv[1]
 assert torch.__version__ == expected_torch, f"torch {torch.__version__}, expected {expected_torch}"

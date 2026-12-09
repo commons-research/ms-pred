@@ -87,9 +87,9 @@ def capture_rwpe() -> None:
 
 
 def capture_spectra(checkpoint: Path) -> None:
-    from ms_pred.glacier.joint_model import JointModel
+    from ms_pred.glacier.model import GlacierModel
 
-    model = JointModel.load_from_checkpoint(checkpoint, map_location="cpu")
+    model = GlacierModel.load_from_checkpoint(checkpoint, map_location="cpu")
     molecules, peaks = [], []
     for name, smi, ce, instrument in SPECTRA_MOLECULES:
         canonical = Chem.MolToSmiles(Chem.RemoveHs(Chem.MolFromSmiles(smi)))

@@ -30,9 +30,9 @@ The test reads the last 14 columns of `TreeProcessor(pe_embed_k=14).create_graph
   - SHA-256 `59c8d1d7f8838fda53282bed99af3988d070f1c9928a4d78d8a96b4d7265dd2a`
   - saved with Lightning 1.6.5, epoch 23, global step 74352
   - its `training_metadata` records source checkpoint SHA-256 `5a47cecca707d3abd5a49c7dbac99d100aa2a586d5d4f848f1e8e35140d7db11`, adducts `[M+H]+`, instruments Orbitrap/QTOF
-- **Prediction**: `JointModel.load_from_checkpoint(ckpt, map_location="cpu").predict_mol(smiles, ce, "[M+H]+", "cpu", instrument=...)`, one molecule per call, with `torch.set_num_threads(1)`. SMILES are canonicalized with RDKit (hydrogens removed) before prediction. The canonical strings are stored, and the test passes them in unchanged.
+- **Prediction**: `GlacierModel.load_from_checkpoint(ckpt, map_location="cpu").predict_mol(smiles, ce, "[M+H]+", "cpu", instrument=...)`, one molecule per call, with `torch.set_num_threads(1)`. SMILES are canonicalized with RDKit (hydrogens removed) before prediction. The canonical strings are stored, and the test passes them in unchanged.
 - **Stored form**: output rows with the same m/z rounded to 4 decimals are summed. Only merged peaks with intensity ≥ 1e-3 are stored (3217 peaks), written with `%.17g`.
-- **Comparison**: the test merges the prediction the same way and drops merged peaks below the 1e-3 floor. Over the union of m/z values it requires a cosine similarity of at least 0.99 between predicted and stored intensities.
+- **Comparison**: the test predicts all 20 molecules with `ms-pred glacier predict` (single-threaded, every peak kept with a large `--sparse-k`) and reads them back from the PredSpecDB. That file stores m/z as float32, so predicted peaks within 2e-4 of a stored m/z count as that peak; the rest are rounded to 4 decimals. It merges the prediction the same way and drops merged peaks below the 1e-3 floor. Over the union of m/z values it requires a cosine similarity of at least 0.99 between predicted and stored intensities.
 - **Molecules**: see `molecules.tsv`. There are 20 drugs and metabolites covering N, O, S, P, F, Cl and Br, aromatic and triple bonds, and stereocenters, at CE 15–60, on Orbitrap and QTOF.
 
 ### Sensitivity to float noise

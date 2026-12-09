@@ -37,7 +37,7 @@ def test_glacier_imports_without_dgl():
     result = _run_without_dgl(
         """
         import ms_pred.glacier.dataset
-        import ms_pred.glacier.joint_model
+        import ms_pred.glacier.model
         assert "dgl" not in sys.modules
         """
     )

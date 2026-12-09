@@ -1,6 +1,6 @@
 """ train.py
 
-PyTorch Lightning training script for the JointModel using the merged IntenDataset.
+PyTorch Lightning training script for the GlacierModel using the merged IntenDataset.
 
 """
 import os
@@ -11,7 +11,6 @@ from pathlib import Path
 from datetime import datetime
 import json
 
-from ms_pred.glacier import joint_model
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -27,7 +26,7 @@ from pytorch_lightning.callbacks.model_checkpoint import ModelCheckpoint
 import ms_pred.common as common
 from ms_pred.common.adduct_validation import add_supported_condition_args, validate_training_declarations
 from ms_pred.glacier.dataset import IntenContrDataset, TreeProcessor
-from ms_pred.glacier.joint_model import JointModel
+from ms_pred.glacier.model import GlacierModel
 from pytorch_lightning.strategies import DDPStrategy
 from rdkit import Chem
 
@@ -277,7 +276,7 @@ def train_model():
     )
 
     # Define model
-    model = JointModel(
+    model = GlacierModel(
         hidden_size = kwargs["hidden_size"],
         graphormer_layers=kwargs["graphormer_layers"],
         graphormer_dropout = kwargs["graphormer_dropout"],
@@ -361,7 +360,7 @@ def train_model():
 
     if kwargs["train_checkpoint"]:
         train_checkpoint = kwargs["train_checkpoint"]
-        model = joint_model.JointModel.load_from_checkpoint(train_checkpoint)
+        model = GlacierModel.load_from_checkpoint(train_checkpoint)
         logging.info(
             f"Loaded model with from {train_checkpoint}"
         )
@@ -392,7 +391,7 @@ def train_model():
         test_checkpoint_score = "[unknown]"
 
     # Load from checkpoint
-    model = JointModel.load_from_checkpoint(test_checkpoint)
+    model = GlacierModel.load_from_checkpoint(test_checkpoint)
     logging.info(
         f"Loaded model from {test_checkpoint} with val loss of {test_checkpoint_score}"
     )

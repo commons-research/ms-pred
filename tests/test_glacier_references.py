@@ -3,7 +3,7 @@
 The references under ``tests/references/glacier`` were produced before dgl was
 removed (see ``docs/adr/0001-remove-dgl-glacier-first.md``) and cannot be
 regenerated afterwards. ``tests/references/glacier/README.md`` explains how
-they were captured.
+they were captured. Spectra are predicted through ``ms-pred glacier predict``.
 """
 import os
 from pathlib import Path
@@ -11,10 +11,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from click.testing import CliRunner
 from rdkit import Chem
 
 torch = pytest.importorskip("torch")
 
+from ms_pred.cli import main
+from ms_pred.common import PredSpecDB, inchikey_from_smiles
 from ms_pred.glacier.dataset import TreeProcessor
 from ms_pred.nn_utils import random_walk_pe
 
@@ -32,6 +35,14 @@ PE_K = 14
 MZ_DECIMALS = 4
 INTENSITY_FLOOR = 1e-3
 
+# PredSpecDB stores m/z as float32 (spacing 6e-5 near m/z 1000), so a stored m/z can land
+# on the other side of a 4-decimal rounding boundary. Predicted m/z within this distance of
+# a reference m/z count as that reference peak.
+MZ_TOLERANCE = 2e-4
+
+# The references hold every predicted peak; keep them all instead of the top 100.
+SPARSE_K = 100_000
+
 # Near-tied breakpoint scores (e.g. on symmetric atoms) let ~1e-7 float noise from a
 # different torch build or BLAS kernel swap a few selected fragments, so exact per-peak
 # parity holds only on the capture stack. On torch 2.15 the lowest cosine is 0.997.
@@ -48,29 +59,48 @@ _SPECTRA_CASES = [
 
 
 @pytest.fixture(scope="module")
-def massspecgym_model():
+def massspecgym_predictions(tmp_path_factory):
     if not CHECKPOINT.exists():
         pytest.skip(f"GLACIER MassSpecGym checkpoint not found at {CHECKPOINT}")
-    import torch
-
-    from ms_pred.glacier.joint_model import JointModel
+    workdir = tmp_path_factory.mktemp("glacier_predict")
+    labels = workdir / "labels.tsv"
+    pd.DataFrame({
+        "spec": _molecules["name"],
+        "smiles": _molecules["smiles"],
+        "ionization": _molecules["adduct"],
+        "instrument": _molecules["instrument"],
+        "collision_energies": [str([ce]) for ce in _molecules["collision_energy"]],
+    }).to_csv(labels, sep="\t", index=False)
 
     # Fragment selection flips on ~1e-7 float noise, and the CPU thread count alone
     # produces that much (up to 1.4 intensity difference with the default thread count).
     # The references were captured single-threaded, so predict single-threaded to stay close.
     threads = torch.get_num_threads()
     torch.set_num_threads(1)
-    yield JointModel.load_from_checkpoint(CHECKPOINT, map_location="cpu")
-    torch.set_num_threads(threads)
+    try:
+        result = CliRunner().invoke(main, [
+            "glacier", "predict", "--checkpoint", str(CHECKPOINT), "--labels", str(labels),
+            "--save-dir", str(workdir), "--num-cpu-workers", "0", "--sparse-k", str(SPARSE_K),
+        ])
+    finally:
+        torch.set_num_threads(threads)
+    assert result.exit_code == 0, result.output
+    db = PredSpecDB(workdir / "preds.hdf5", mode="r")
+    yield db
+    db.close()
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("molecule,expected", _SPECTRA_CASES, ids=[row.name for row, _ in _SPECTRA_CASES])
-def test_massspecgym_checkpoint_predicts_reference_spectrum(massspecgym_model, molecule, expected):
-    spec = massspecgym_model.predict_mol(
-        molecule.smiles, float(molecule.collision_energy), molecule.adduct, "cpu", instrument=molecule.instrument
-    )["spec"].numpy()
-    predicted = pd.Series(spec[:, 1]).groupby(np.round(spec[:, 0], MZ_DECIMALS)).sum()
+def test_massspecgym_checkpoint_predicts_reference_spectrum(massspecgym_predictions, molecule, expected):
+    spec = massspecgym_predictions.read(
+        f"pred_{molecule.name}", molecule.collision_energy, f"ikey {inchikey_from_smiles(molecule.smiles)}"
+    )
+    masses = spec.masses.astype(np.float64)
+    ref_mz = expected.index.to_numpy()
+    nearest = ref_mz[np.abs(masses[:, None] - ref_mz[None, :]).argmin(axis=1)]
+    mz = np.where(np.abs(masses - nearest) <= MZ_TOLERANCE, nearest, np.round(masses, MZ_DECIMALS))
+    predicted = pd.Series(spec.intens).groupby(mz).sum()
     predicted = predicted[predicted >= INTENSITY_FLOOR]  # stored references omit these too
 
     mz_union = predicted.index.union(expected.index)

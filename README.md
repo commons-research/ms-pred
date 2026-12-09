@@ -380,6 +380,14 @@ GLACIER is the first ms/ms machine learning model that predicts multi-breakpoint
 
 We provide a [checkpoint](https://www.dropbox.com/scl/fo/r82eluc6qhm48h9b4xgze/AK_SVKXUOcJlGk8TnC6na9I?rlkey=c4upk39c21h6go4rbzxfmd9jo&st=ej5jyzdp&dl=0) of GLACIER trained on the MassSpecGym dataset.
 
+To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
+
+```sh
+ms-pred glacier predict --checkpoint best.ckpt --labels labels.tsv --save-dir results/my_glacier_preds
+```
+
+Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on. `ms-pred version` prints the package and model versions.
+
 > You need two GPUs with at least 24GB RAM to train GLACIER (we used NVIDIA A5000 for development). 
 
 ### SCARF

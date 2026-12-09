@@ -161,8 +161,8 @@ def test_production_checkpoint_load_and_inference_guards(tmp_path, kind):
         calls = [lambda m: m.predict(None, None, None, None, None,
                                     adducts=torch.tensor([ion2onehot_pos["[M-H]-"]]))]
     else:
-        from ms_pred.glacier.joint_model import JointModel
-        model = JointModel(hidden_size=8, frag_decoder_layers=1, inten_decoder_layers=1,
+        from ms_pred.glacier.model import GlacierModel
+        model = GlacierModel(hidden_size=8, frag_decoder_layers=1, inten_decoder_layers=1,
                            inten_encoder_layers=0, graphormer_layers=1, max_breakpoints=2,
                            encode_forms=True)
         batch = {"adducts": torch.tensor([ion2onehot_pos["[M-H]-"]])}
@@ -227,8 +227,8 @@ def test_production_instrument_guards(kind):
         calls = [lambda: model.predict(None, None, None, None, None,
                     adducts=torch.tensor([0]), instruments=torch.tensor([instrument2onehot_pos["QTOF"]]))]
     else:
-        from ms_pred.glacier.joint_model import JointModel
-        model = JointModel(hidden_size=8, frag_decoder_layers=1, inten_decoder_layers=1,
+        from ms_pred.glacier.model import GlacierModel
+        model = GlacierModel(hidden_size=8, frag_decoder_layers=1, inten_decoder_layers=1,
                            inten_encoder_layers=0, graphormer_layers=1, max_breakpoints=2,
                            encode_forms=True, **conditions)
         batch = {"adducts": torch.tensor([0]), "instruments": torch.tensor([instrument2onehot_pos["QTOF"]])}

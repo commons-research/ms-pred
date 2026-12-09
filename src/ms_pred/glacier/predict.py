@@ -1,6 +1,6 @@
-"""predict_smis_joint.py
+"""GLACIER prediction behind ``ms-pred glacier predict``.
 
-Make joint fragment + intensity predictions for a table of SMILES and write a
+Make fragment + intensity predictions for a labels table of SMILES and write a
 sparse PredSpecDB.
 
 Performance design
@@ -31,9 +31,7 @@ import shutil
 import threading
 import tempfile
 from collections import OrderedDict
-from datetime import datetime
 import yaml
-import argparse
 from pathlib import Path
 import pandas as pd
 
@@ -49,105 +47,25 @@ from rdkit import rdBase
 from rdkit import RDLogger
 from ms_pred.common import chem_utils
 
-# ms_pred.GLACIER.joint_model / dataset pull in the heavy stack (pytorch_lightning,
+# ms_pred.glacier.model / dataset pull in the heavy stack (pytorch_lightning,
 # LinSATNet, pygmtools). They are imported lazily (see _lazy_imports) so the
 # spawn-based prepare_entry worker pool -- which re-imports this module just to run
 # prepare_entry and never touches the model/dataset -- does not pay that ~30s/worker
 # import cost (which otherwise balloons pool startup to minutes).
-joint_model = None
+glacier_model = None
 glacier_dataset = None
 
 
 def _lazy_imports():
-    global joint_model, glacier_dataset
-    if joint_model is None:
-        from ms_pred.glacier import joint_model as _jm, dataset as _gd
-        joint_model = _jm
+    global glacier_model, glacier_dataset
+    if glacier_model is None:
+        from ms_pred.glacier import model as _gm, dataset as _gd
+        glacier_model = _gm
         glacier_dataset = _gd
 
 
 rdBase.DisableLog("rdApp.error")
 RDLogger.DisableLog("rdApp.*")
-
-
-def get_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--debug", default=False, action="store_true")
-    parser.add_argument("--gpu", default=False, action="store_true")
-    parser.add_argument("--seed", default=42, action="store", type=int)
-    parser.add_argument("--sparse-out", default=False, action="store_true")
-    parser.add_argument("--sparse-k", default=100, action="store", type=int)
-    parser.add_argument(
-        "--num-gpu-workers",
-        default=0,
-        action="store",
-        type=int,
-        help="Number of GPU shards (processes). 0/1 => single GPU. >1 => shard "
-        "molecules across that many GPUs, each writing its own shard file.",
-    )
-    parser.add_argument(
-        "--num-cpu-workers",
-        default=32,
-        action="store",
-        type=int,
-        help="DataLoader worker processes used for featurization (per GPU shard).",
-    )
-    parser.add_argument("--batch-size", default=64, action="store", type=int)
-    parser.add_argument("--prefetch-factor", default=4, action="store", type=int)
-    parser.add_argument(
-        "--feat-cache-size",
-        default=8192,
-        action="store",
-        type=int,
-        help=(
-            "Approximate per-shard featurization cache budget. When multiple "
-            "DataLoader workers are used, this budget is divided across workers "
-            "to avoid runaway host-memory use."
-        ),
-    )
-    parser.add_argument(
-        "--no-dedup",
-        default=False,
-        action="store_true",
-        help="Disable within-batch unique-molecule featurization caching/sorting. "
-        "Forces every (mol, collision-energy) row to be re-featurized -- useful to "
-        "stress-test featurization throughput as if every row were a distinct molecule.",
-    )
-    date = datetime.now().strftime("%Y_%m_%d")
-    parser.add_argument("--save-dir", default=f"results/{date}_ffn_pred/")
-    parser.add_argument("--out-name", default="preds.hdf5")
-    parser.add_argument("--num-h5-chunks", default=1, type=int)
-    parser.add_argument(
-        "--local-write-dir",
-        default=None,
-        help=(
-            "Optional node-local scratch directory for staging HDF5 prediction outputs. "
-            "If set, shard files are written locally first and moved to --save-dir "
-            "after they close cleanly."
-        ),
-    )
-    parser.add_argument(
-        "--checkpoint",
-        help="name of checkpoint file",
-        default="results/glacier_nist20/split_1_rnd1/version_7/best.ckpt",
-    )
-    parser.add_argument("--dataset-name", default=None)
-    parser.add_argument("--dataset-labels", default="labels.tsv")
-    parser.add_argument("--split-name", default="split_22.tsv")
-    parser.add_argument(
-        "--subset-datasets",
-        default="none",
-        action="store",
-        choices=["none", "train_only", "test_only", "debug_special"],
-    )
-    parser.add_argument("--binned-out", default=False, action="store_true")
-    parser.add_argument(
-        "--no-write",
-        default=False,
-        action="store_true",
-        help="Run the full GPU pipeline but skip HDF5 writing (benchmark/profiling only).",
-    )
-    return parser.parse_args()
 
 
 def prepare_entry(entry):
@@ -356,20 +274,19 @@ def _batch_to_device(batch, device):
 
 def run_shard(entries, checkpoint, device, out_path, kwargs):
     """Featurize (parallel CPU) + forward (GPU) for one shard, writing a PredSpecDB."""
-    assert kwargs["sparse_out"], "sparse_out must be True"
     _lazy_imports()
     sparse_k = kwargs["sparse_k"]
-    dedup = not kwargs.get("no_dedup", False)
+    dedup = kwargs["dedup"]
     requested_workers = kwargs["num_cpu_workers"]
     num_workers, feat_cache_size = _resolve_loader_settings(
         num_entries=len(entries),
         requested_workers=requested_workers,
         dedup=dedup,
-        requested_cache_size=kwargs.get("feat_cache_size", 8192),
+        requested_cache_size=kwargs["feat_cache_size"],
     )
 
     # Keep the model on CPU for now -- see the iter()/`.to(device)` ordering below.
-    model = joint_model.JointModel.load_from_checkpoint(checkpoint)
+    model = glacier_model.GlacierModel.load_from_checkpoint(checkpoint)
     model.validate_adducts({entry[3] for entry in entries})
     model.validate_instruments({entry[4] for entry in entries})
     model.eval()
@@ -422,9 +339,9 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
     data_iter = iter(loader)
     model = model.to(device)
 
-    no_write = kwargs.get("no_write", False)
+    no_write = not kwargs["write"]
     staged_out_path, stage_dir = _stage_output_paths(
-        Path(out_path), kwargs.get("local_write_dir"), device
+        Path(out_path), kwargs["local_write_dir"], device
     )
     if stage_dir is not None:
         logging.info(
@@ -505,59 +422,47 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
         raise writer_error[0]
 
 
-def predict():
-    args = get_args()
-    kwargs = args.__dict__
+def predict(kwargs):
+    """Predict spectra for every row of ``kwargs["labels"]`` and write ``save_dir/out_name``.
 
+    ``kwargs`` holds the ``ms-pred glacier predict`` options; it is saved to ``args.yaml``.
+    """
     save_dir = Path(kwargs["save_dir"])
     save_dir.mkdir(parents=True, exist_ok=True)
     debug = kwargs["debug"]
-    common.setup_logger(save_dir, log_name="joint_pred.log", debug=debug)
+    common.setup_logger(save_dir, log_name="glacier_predict.log", debug=debug)
 
     yaml_args = yaml.dump(kwargs)
-    logging.info(f"\n{yaml_args}")
+    logging.info("\n%s", yaml_args)
     with open(save_dir / "args.yaml", "w") as fp:
         fp.write(yaml_args)
 
-    data_dir = Path("")
-    if kwargs.get("dataset_name") is not None:
-        data_dir = Path("data/spec_datasets") / kwargs["dataset_name"]
-
-    labels = Path(kwargs["dataset_labels"])
-    df = pd.read_csv(labels, sep="\t")
+    df = pd.read_csv(kwargs["labels"], sep="\t")
 
     if debug:
         df = df[:1000]
-        kwargs["num_cpu_workers"] = 0
+        kwargs = {**kwargs, "num_cpu_workers": 0}
 
-    if kwargs["subset_datasets"] != "none":
-        splits = pd.read_csv(data_dir / "splits" / kwargs["split_name"], sep="\t")
+    if kwargs["subset"] != "none":
+        split_file = Path("data/spec_datasets") / kwargs["dataset"] / "splits" / f"{kwargs['split']}.tsv"
+        splits = pd.read_csv(split_file, sep="\t")
         folds = set(splits.keys())
         folds.remove("spec")
         fold_name = list(folds)[0]
-        if kwargs["subset_datasets"] == "train_only":
-            names = splits[splits[fold_name] == "train"]["spec"].tolist()
-        elif kwargs["subset_datasets"] == "test_only":
-            names = splits[splits[fold_name] == "test"]["spec"].tolist()
-        elif kwargs["subset_datasets"] == "debug_special":
-            names = ["CCMSLIB00000001590"]
-            kwargs["debug"] = True
-        else:
-            raise NotImplementedError()
-        df = df[df["spec"].isin(names)]
+        fold = {"train_only": "train", "test_only": "test"}[kwargs["subset"]]
+        df = df[df["spec"].isin(splits[splits[fold_name] == fold]["spec"])]
 
     checkpoint = kwargs["checkpoint"]
-    logging.info(f"Loaded joint models from {checkpoint}")
+    logging.info("Loading GLACIER model from %s", checkpoint)
 
-    gpu = kwargs["gpu"]
     avail_gpu_num = torch.cuda.device_count()
-    use_gpu = gpu and avail_gpu_num > 0
+    use_gpu = kwargs["gpu"] and avail_gpu_num > 0
 
     # Build flat list of prediction entries (parallel CPU preprocessing).
     all_rows = [j for _, j in df.iterrows()]
     logging.info("Preparing entries")
     predict_entries = _prepare_entries_parallel(all_rows, kwargs["num_cpu_workers"])
-    logging.info(f"There are {len(predict_entries)} entries to process")
+    logging.info("There are %d entries to process", len(predict_entries))
     if len(predict_entries) == 0:
         logging.warning("No entries to process; exiting.")
         return
@@ -583,8 +488,8 @@ def predict():
         out_stem, out_suffix = os.path.splitext(out_name)
         shard_out_paths = [save_dir / f"{out_stem}_shard{r}{out_suffix}" for r in range(num_shards)]
         logging.info(
-            f"Sharding {len(predict_entries)} entries across {num_shards} GPUs: "
-            f"sizes={[len(s) for s in shards]}"
+            "Sharding %d entries across %d GPUs: sizes=%s",
+            len(predict_entries), num_shards, [len(s) for s in shards],
         )
         mp.spawn(
             _shard_entrypoint,
@@ -598,15 +503,6 @@ def _shard_entrypoint(rank, shards, checkpoint, shard_out_paths, kwargs):
     """torch.multiprocessing entrypoint for one GPU shard."""
     device = f"cuda:{rank}"
     common.setup_logger(
-        Path(kwargs["save_dir"]), log_name=f"joint_pred_shard{rank}.log", debug=kwargs["debug"]
+        Path(kwargs["save_dir"]), log_name=f"glacier_predict_shard{rank}.log", debug=kwargs["debug"]
     )
     run_shard(shards[rank], checkpoint, device, shard_out_paths[rank], kwargs)
-
-
-if __name__ == "__main__":
-    import time
-
-    start_time = time.time()
-    predict()
-    end_time = time.time()
-    logging.info(f"Program finished in: {end_time - start_time} seconds")

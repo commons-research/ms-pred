@@ -30,7 +30,7 @@ def _scatter_max(values: torch.Tensor, index: torch.Tensor, size: int) -> torch.
     return torch.where(torch.isfinite(pooled), pooled, torch.zeros_like(pooled))
 
 
-class JointModel(TrainingConditionsMixin, pl.LightningModule):
+class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
     def __init__(self, 
             frag_decoder_layers: int = 3,
             frag_encoder_layers: int = 0,

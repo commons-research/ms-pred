@@ -39,7 +39,11 @@ dependencies = [
     "linsatnet",
     "msbuddy",
     "lightgbm",
+    "click>=8.1",
 ]
+
+[project.scripts]
+ms-pred = "ms_pred.cli:main"
 
 [project.optional-dependencies]
 # cpu and gpu install current torch (2.15) with NumPy 2 and no dgl; models not yet ported off
