@@ -23,6 +23,13 @@ from ms_pred.glacier.dataset import TreeProcessor
 from rdkit import Chem  # type: ignore
 import functools
 
+
+def _scatter_max(values: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
+    """Max of ``values`` per ``index`` slot; empty slots and non-finite maxima are 0."""
+    pooled = values.new_zeros(size).scatter_reduce_(0, index, values, reduce="amax", include_self=False)
+    return torch.where(torch.isfinite(pooled), pooled, torch.zeros_like(pooled))
+
+
 class JointModel(TrainingConditionsMixin, pl.LightningModule):
     def __init__(self, 
             frag_decoder_layers: int = 3,
@@ -1339,10 +1346,7 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
 
         key = batch_flat * self.num_bins + bin_flat
         uniq_key, inv = torch.unique(key, sorted=True, return_inverse=True)
-        pooled = inten_flat.new_zeros(uniq_key.numel()).scatter_reduce_(
-            0, inv, inten_flat, reduce="amax", include_self=False
-        )
-        pooled = torch.where(torch.isfinite(pooled), pooled, torch.zeros_like(pooled))
+        pooled = _scatter_max(inten_flat, inv, uniq_key.numel())
 
         out_batch = torch.div(uniq_key, self.num_bins, rounding_mode="floor")
         out_bin = uniq_key % self.num_bins
@@ -1370,10 +1374,7 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
         global_idx = global_idx[valid_flat]
         inten_flat = inten.reshape(-1)[valid_flat]
 
-        pooled_flat = inten_flat.new_zeros(batch_size * self.num_bins).scatter_reduce_(
-            0, global_idx, inten_flat, reduce="amax", include_self=False
-        )
-        pooled_flat = torch.where(torch.isfinite(pooled_flat), pooled_flat, torch.zeros_like(pooled_flat))
+        pooled_flat = _scatter_max(inten_flat, global_idx, batch_size * self.num_bins)
         return pooled_flat.view(batch_size, self.num_bins)
 
     def entropy_loss_sparse(self, pred, targ, parent_mass=None, use_hun=False):

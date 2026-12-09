@@ -1,5 +1,6 @@
 """Spectrum-label bookkeeping shared by the fragment-tree datasets; no dgl dependency."""
 import copy
+from abc import ABC, abstractmethod
 import logging
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from torch.utils.data.dataset import Dataset
 import ms_pred.common as common
 
 
-class DAGDataset(Dataset):
+class DAGDataset(Dataset, ABC):
     """DAGDataset."""
 
     def __init__(
@@ -62,7 +63,7 @@ class DAGDataset(Dataset):
         for i in self.name_to_dict:
             self.name_to_dict[i]["magma_file"] = self.magma_map[i]
 
-        logging.info(f"{len(self.df_sub)} of {len(self.df)} entries have {len(self.spec_names)} trees.")
+        logging.info("%s of %s entries have %s trees.", len(self.df_sub), len(self.df), len(self.spec_names))
 
         adduct_map = dict(self.df[["spec", "ionization"]].values)
         self.name_to_adduct = {
@@ -84,8 +85,9 @@ class DAGDataset(Dataset):
         self.name_to_precursors = {k: v['precursor'] for k, v in self.name_to_dict.items()}
         
 
+    @abstractmethod
     def load_tree(self, x):
-        raise NotImplementedError
+        ...
 
     def read_fn(self, x):
         return self.read_tree(self.load_tree(x))

@@ -190,7 +190,7 @@ def _prepare_entries_parallel(all_rows, num_workers):
     Uses a *fork* pool: workers inherit the parent's already-imported modules, so
     they pay no per-worker re-import. (The project-wide pool forces 'spawn' --
     ctx._force_start_method('spawn') in common.parallel_utils -- which re-imports the
-    whole torch/lightning/dgl stack in every worker, turning this trivial step into a
+    whole torch/lightning stack in every worker, turning this trivial step into a
     minutes-long warmup.) Safe because this runs before any CUDA initialization and
     the work is CPU-only.
     """
