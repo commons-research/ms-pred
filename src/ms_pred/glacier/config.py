@@ -80,7 +80,7 @@ class GlacierTrainConfig:
     accumulate_grad_batches: int = field(default=1, metadata=_help("Batches per optimizer step."))
     accelerator: Literal["auto", "cpu", "gpu"] = field(default="auto", metadata=_help(
         "Device type; auto uses GPUs when available."))
-    devices: str = field(default="auto", metadata=_help(
+    devices: int | Literal["auto"] = field(default="auto", metadata=_help(
         "Number of devices, or auto (every GPU, or one CPU process)."))
 
     def __post_init__(self):

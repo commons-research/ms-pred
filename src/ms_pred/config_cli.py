@@ -7,7 +7,8 @@ click options (one flag per field, kebab-case, ``--x/--no-x`` for booleans, help
 variable.
 
 Supported field types: ``bool``, ``int``, ``float``, ``str``, ``pathlib.Path``, ``Literal[...]`` of
-strings, and ``tuple[str, ...]`` (a repeatable flag; a list in YAML). A field without a default is
+strings, ``int | Literal[...]`` (a count or a keyword such as ``auto``), and ``tuple[str, ...]``
+(a repeatable flag; a list in YAML). A field without a default is
 required: when neither the YAML nor a flag sets it, it gets the flag's empty value (``()`` for a
 tuple), and the dataclass's own ``__post_init__`` decides whether that is an error.
 
@@ -15,6 +16,7 @@ This module stays free of heavy imports: options are generated when the CLI is i
 """
 import dataclasses
 import difflib
+import types
 import typing
 from pathlib import Path
 
@@ -28,16 +30,42 @@ class ConfigError(click.UsageError):
 
 
 def _fields(config_cls):
-    return zip(dataclasses.fields(config_cls), typing.get_type_hints(config_cls).values())
+    hints = typing.get_type_hints(config_cls)
+    return [(f, hints[f.name]) for f in dataclasses.fields(config_cls)]
 
 
 def _is_str_tuple(tp) -> bool:
     return typing.get_origin(tp) is tuple and typing.get_args(tp) == (str, ...)
 
 
+def _int_or_choices(tp):
+    """The choices of an ``int | Literal[...]`` field, else None."""
+    args = typing.get_args(tp)
+    if (typing.get_origin(tp) in (typing.Union, types.UnionType) and len(args) == 2 and args[0] is int
+            and typing.get_origin(args[1]) is typing.Literal):
+        return typing.get_args(args[1])
+    return None
+
+
+class _IntOrChoice(click.ParamType):
+    def __init__(self, choices):
+        self.choices = choices
+        self.name = "|".join(("INTEGER", *choices))
+
+    def convert(self, value, param, ctx):
+        if value in self.choices or (isinstance(value, int) and not isinstance(value, bool)):
+            return value
+        try:
+            return int(value)
+        except ValueError:
+            self.fail(f"{value!r} is not an integer or one of {list(self.choices)}.", param, ctx)
+
+
 def _click_type(tp):
     if typing.get_origin(tp) is typing.Literal:
         return click.Choice(typing.get_args(tp))
+    if (choices := _int_or_choices(tp)) is not None:
+        return _IntOrChoice(choices)
     if tp is Path:
         return click.Path(path_type=Path)
     if _is_str_tuple(tp):
@@ -114,6 +142,10 @@ def _yaml_value(name: str, value, tp):
         if value not in typing.get_args(tp):
             raise wrong(f"one of {list(typing.get_args(tp))}")
         return value
+    if (choices := _int_or_choices(tp)) is not None:
+        if value not in choices and (isinstance(value, bool) or not isinstance(value, int)):
+            raise wrong(f"an integer or one of {list(choices)}")
+        return value
     if _is_str_tuple(tp):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise wrong("a list of strings")
@@ -155,8 +187,8 @@ def resolve_configs(ctx: click.Context, yaml_values: dict, *config_classes):
     return tuple(cls(**values[cls]) for cls in config_classes)
 
 
-def config_to_yaml_dict(*configs) -> dict:
-    """Flatten config instances into YAML-safe values that :func:`resolve_configs` reads back."""
+def write_config_yaml(path, *configs) -> None:
+    """Write config instances as one flat YAML mapping that ``--config`` reads back."""
     def plain(value):
         if isinstance(value, Path):
             return str(value)
@@ -164,4 +196,6 @@ def config_to_yaml_dict(*configs) -> dict:
             return list(value)
         return value
 
-    return {f.name: plain(getattr(c, f.name)) for c in configs for f in dataclasses.fields(c)}
+    values = {f.name: plain(getattr(c, f.name)) for c in configs for f in dataclasses.fields(c)}
+    with open(path, "w") as handle:
+        yaml.safe_dump(values, handle, sort_keys=False)

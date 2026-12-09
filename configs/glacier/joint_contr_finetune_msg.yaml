@@ -73,4 +73,4 @@ iterative_args:
   -  split-name: [split.tsv]
      save-dir: [split_rnd1]
      seed: [1]
-     train-checkpoint: [results/glacier_msg/split_rnd1/version_0/best.ckpt]
+     train-checkpoint: [results/glacier/msg/split_seed1/best.ckpt]

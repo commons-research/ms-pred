@@ -8,7 +8,7 @@ from pathlib import Path
 
 import click
 
-from ms_pred.config_cli import config_options, config_to_yaml_dict, read_config_yaml, resolve_configs
+from ms_pred.config_cli import config_options, read_config_yaml, resolve_configs, write_config_yaml
 from ms_pred.glacier.config import GlacierModelConfig, GlacierTrainConfig
 
 _EXISTING_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
@@ -33,29 +33,30 @@ def glacier():
 def train(ctx, config_path, overwrite, fast_dev_run, overfit_batches, **_):
     """Pretrain GLACIER: one Run, written to <results-root>/glacier/<dataset>/<split>_seed<seed>/.
 
-    Settings resolve as defaults < --config YAML < command-line flags. The Run directory gets
-    the resolved config.yaml, best.ckpt and TensorBoard logs.
+    Settings resolve as defaults < --config YAML < command-line flags (and environment
+    variables). The Run directory gets the resolved config.yaml, best.ckpt and TensorBoard logs.
     """
-    import shutil
-
-    import yaml
-
     try:
         model_config, train_config = resolve_configs(
             ctx, read_config_yaml(config_path) if config_path else {}, GlacierModelConfig, GlacierTrainConfig)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
-    run_dir = train_config.run_dir
-    if run_dir.exists():
-        if not overwrite:
-            raise click.ClickException(f"Run directory {run_dir} already exists; pass --overwrite to replace it.")
-        shutil.rmtree(run_dir)
-    run_dir.mkdir(parents=True)
-    with open(run_dir / "config.yaml", "w") as handle:
-        yaml.safe_dump(config_to_yaml_dict(model_config, train_config), handle, sort_keys=False)
+
+    import shutil
+
+    from pytorch_lightning.utilities import rank_zero_only
 
     from ms_pred.glacier.train import train as run_train
 
+    # Multi-device Lightning re-runs this command for every other rank; only rank 0 owns the Run directory.
+    if rank_zero_only.rank == 0:
+        run_dir = train_config.run_dir
+        if run_dir.exists():
+            if not overwrite:
+                raise click.ClickException(f"Run directory {run_dir} already exists; pass --overwrite to replace it.")
+            shutil.rmtree(run_dir)
+        run_dir.mkdir(parents=True)
+        write_config_yaml(run_dir / "config.yaml", model_config, train_config)
     run_train(model_config, train_config, fast_dev_run=fast_dev_run,
               overfit_batches=int(overfit_batches) if overfit_batches >= 1 else overfit_batches)
 

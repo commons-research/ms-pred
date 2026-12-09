@@ -1,4 +1,6 @@
 """``ms-pred glacier train`` on the committed ``glacier_tiny`` fixture dataset, on CPU."""
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +15,7 @@ DATA_ROOT = Path(__file__).parent / "fixtures" / "spec_datasets"
 DECLARATIONS = ["--supported-adducts", "[M+H]+", "--supported-instruments", "Orbitrap"]
 TINY = ["--hidden-size", "8", "--graphormer-layers", "1", "--frag-decoder-layers", "1",
         "--inten-encoder-layers", "0", "--inten-decoder-layers", "1", "--max-breakpoints", "4",
-        "--num-workers", "0", "--batch-size", "4", "--accelerator", "cpu", "--devices", "1"]
+        "--num-workers", "0", "--batch-size", "4", "--accelerator", "cpu"]
 
 
 def train(tmp_path, *args, declarations=DECLARATIONS):
@@ -54,13 +56,13 @@ def test_full_run_logs_tensorboard_into_the_run_directory_without_version_folder
 
 def test_flags_override_yaml_which_overrides_defaults(tmp_path):
     config = tmp_path / "run.yaml"
-    config.write_text("pe_embed_k: 6\nlearning_rate: 0.001\nseed: 3\n")
+    config.write_text("pe_embed_k: 6\nlearning_rate: 0.001\nseed: 3\ndevices: 1\n")
     result = train(tmp_path, "--config", str(config), "--fast-dev-run", "--learning-rate", "0.002")
     assert result.exit_code == 0, result.output
     run = run_dir(tmp_path, seed=3)
     resolved = yaml.safe_load((run / "config.yaml").read_text())
     assert (resolved["pe_embed_k"], resolved["learning_rate"], resolved["seed"]) == (6, 0.002, 3)
-    assert resolved["multi_hop_max_dist"] == 10
+    assert (resolved["devices"], resolved["multi_hop_max_dist"]) == (1, 10)
     assert (hparams(run)["pe_embed_k"], hparams(run)["lr"]) == (6, 0.002)
 
 
@@ -93,6 +95,17 @@ def test_existing_run_directory_needs_overwrite(tmp_path):
     assert (run / "best.ckpt").is_file()
 
 
+@pytest.mark.slow
+def test_two_process_run_keeps_rank_zero_run_directory(tmp_path):
+    """Lightning re-runs the command for rank 1; that rank must not trip the Run-directory guard."""
+    command = [sys.executable, "-m", "ms_pred", "glacier", "train", "--data-root", str(DATA_ROOT),
+               "--dataset", "glacier_tiny", "--results-root", str(tmp_path / "results"), *TINY, *DECLARATIONS,
+               "--devices", "2", "--fast-dev-run"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert {"config.yaml", "best.ckpt"} <= {p.name for p in run_dir(tmp_path).iterdir()}
+
+
 @pytest.mark.parametrize("declarations,missing", [
     (DECLARATIONS[2:], "supported-adducts"),
     (DECLARATIONS[:2], "supported-instruments"),
@@ -110,6 +123,7 @@ def test_training_without_support_declarations_fails_before_training(tmp_path, d
     ("add_hs: 'no'\n", "'add_hs' must be true or false"),
     ("inten_loss_fn: mse\n", "'inten_loss_fn' must be one of ['cosine', 'entropy']"),
     ("supported_adducts: '[M+H]+'\n", "'supported_adducts' must be a list of strings"),
+    ("devices: '2'\n", "'devices' must be an integer or one of ['auto']"),
 ])
 def test_bad_yaml_is_rejected_before_training(tmp_path, yaml_text, message):
     config = tmp_path / "bad.yaml"
