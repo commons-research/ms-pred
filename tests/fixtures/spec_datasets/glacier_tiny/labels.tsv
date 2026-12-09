@@ -1,0 +1,9 @@
+dataset	spec	ionization	formula	smiles	inchikey	instrument	collision_energies	precursor
+glacier_tiny	tiny_01	[M+H]+	C9H8O4	CC(=O)OC1=CC=CC=C1C(=O)O	BSYNRYMUTXBXSQ-UHFFFAOYSA-N	Orbitrap	['20', '40']	181.0495
+glacier_tiny	tiny_02	[M+H]+	C8H10N4O2	CN1C=NC2=C1C(=O)N(C)C(=O)N2C	RYYVLZVUVIJVGH-UHFFFAOYSA-N	Orbitrap	['20', '40']	195.0877
+glacier_tiny	tiny_03	[M+H]+	C13H18O2	CC(C)CC1=CC=C(C=C1)C(C)C(=O)O	HEFNNWSXXWATRW-UHFFFAOYSA-N	Orbitrap	['20', '40']	207.138
+glacier_tiny	tiny_04	[M+H]+	C8H9NO2	CC(=O)NC1=CC=C(O)C=C1	RZVAJINKPMORJF-UHFFFAOYSA-N	Orbitrap	['20', '40']	152.0706
+glacier_tiny	tiny_05	[M+H]+	C9H10O2	OC(=O)CCC1=CC=CC=C1	XMIIGOLPHOKFCH-UHFFFAOYSA-N	Orbitrap	['20', '40']	151.0754
+glacier_tiny	tiny_06	[M+H]+	C8H11NO2	NCCC1=CC=C(O)C(O)=C1	VYFYYTLLBUKUHU-UHFFFAOYSA-N	Orbitrap	['20', '40']	154.0863
+glacier_tiny	tiny_07	[M+H]+	C10H10O3	COC1=CC=C(C=C1)C=CC(=O)O	AFDXODALSZRGIH-UHFFFAOYSA-N	Orbitrap	['20', '40']	179.0703
+glacier_tiny	tiny_08	[M+H]+	C10H8O3	CC1=CC(=O)OC2=CC(O)=CC=C12	HSHNITRMYYLLCV-UHFFFAOYSA-N	Orbitrap	['20', '40']	177.0546

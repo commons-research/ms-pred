@@ -380,6 +380,14 @@ GLACIER is the first ms/ms machine learning model that predicts multi-breakpoint
 
 We provide a [checkpoint](https://www.dropbox.com/scl/fo/r82eluc6qhm48h9b4xgze/AK_SVKXUOcJlGk8TnC6na9I?rlkey=c4upk39c21h6go4rbzxfmd9jo&st=ej5jyzdp&dl=0) of GLACIER trained on the MassSpecGym dataset.
 
+To pretrain GLACIER (one Run per call, written to `results/glacier/<dataset>/<split>_seed<N>/` with the resolved `config.yaml`, `best.ckpt` and TensorBoard logs):
+
+```sh
+ms-pred glacier train --config configs/glacier/train_nist20.yaml --seed 1
+```
+
+The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags override the YAML. `--supported-adducts` and `--supported-instruments` are required. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
+
 To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
 
 ```sh

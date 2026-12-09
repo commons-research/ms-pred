@@ -255,11 +255,8 @@ def test_invalid_or_missing_declarations_fail(adducts, instruments):
 
 
 def test_launcher_yaml_roundtrips_declaration_lists_through_cli():
-    path = Path("configs/glacier/msg_simulation/joint_train_msg_simulation.yaml")
-    if not path.exists():
-        path = Path("configs/glacier/joint_train_msg.yaml")
-    declaration = read_support_declaration(path)
-    assert declaration["supported_adducts"] == ["[M+H]+"]
+    declaration = read_support_declaration(Path("configs/iceberg/msg_all/dag_inten_train_msg_all_iceberg.yaml"))
+    assert declaration["supported_adducts"] == ["[M+H]+", "[M+Na]+"]
     assert set(declaration["supported_instruments"]) == {"Orbitrap", "QTOF"}
     module_path = Path("launcher_scripts/run_from_config.py")
     spec = importlib.util.spec_from_file_location("support_test_launcher", module_path)
@@ -272,10 +269,26 @@ def test_launcher_yaml_roundtrips_declaration_lists_through_cli():
     add_supported_condition_args(parser)
     args = vars(parser.parse_args(shlex.split(command)))
     validate_training_declarations(args)
-    assert args["supported_adducts"] == ["[M+H]+"]
+    assert args["supported_adducts"] == ["[M+H]+", "[M+Na]+"]
     with pytest.raises(ValueError, match="supported-adducts"):
         validate_training_declarations({})
     validate_training_declarations({"test_checkpoint": "legacy.ckpt"})
+
+
+@pytest.mark.parametrize("path,adducts,instruments", [
+    ("configs/glacier/train_msg.yaml", ("[M+H]+",), ("Orbitrap", "QTOF")),
+    ("configs/glacier/train_nist20.yaml", ("[M+H]+", "[M+Na]+", "[M+K]+", "[M+H-H2O]+", "[M+NH4]+",
+                                           "[M+H-2H2O]+", "[M-H]-", "[M+Cl]-", "[M-H-H2O]-", "[M-H-CO2]-"),
+     ("Orbitrap",)),
+])
+def test_glacier_train_yaml_declarations_resolve_through_the_command_options(path, adducts, instruments):
+    from ms_pred.config_cli import read_config_yaml, resolve_configs
+    from ms_pred.glacier.cli import train
+    from ms_pred.glacier.config import GlacierModelConfig, GlacierTrainConfig
+
+    ctx = train.make_context("train", ["--config", path])
+    _, config = resolve_configs(ctx, read_config_yaml(path), GlacierModelConfig, GlacierTrainConfig)
+    assert (config.supported_adducts, config.supported_instruments) == (adducts, instruments)
 
 
 def test_flat_yaml_legacy_upgrade_uses_explicit_declarations(tmp_path):

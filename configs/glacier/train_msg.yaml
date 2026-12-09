@@ -1,0 +1,8 @@
+# ms-pred glacier train --config configs/glacier/train_msg.yaml
+# MassSpecGym Pretraining: values that differ from the NIST20 defaults.
+dataset: msg
+split: split
+batch_size: 32
+num_bins: 150000
+supported_adducts: ["[M+H]+"]
+supported_instruments: [Orbitrap, QTOF]

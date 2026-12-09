@@ -1,0 +1,5 @@
+# ms-pred glacier train --config configs/glacier/train_nist20.yaml
+# The defaults are the NIST20 Pretraining settings; only the support declarations are set here.
+# NIST20 labels omit instrument metadata; the loader uses Orbitrap.
+supported_adducts: ["[M+H]+", "[M+Na]+", "[M+K]+", "[M+H-H2O]+", "[M+NH4]+", "[M+H-2H2O]+", "[M-H]-", "[M+Cl]-", "[M-H-H2O]-", "[M-H-CO2]-"]
+supported_instruments: [Orbitrap]

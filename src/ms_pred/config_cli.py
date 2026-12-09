@@ -1,0 +1,167 @@
+"""Typed config dataclasses as click options (ADR-0002).
+
+A config dataclass is the only source of defaults. :func:`config_options` turns its fields into
+click options (one flag per field, kebab-case, ``--x/--no-x`` for booleans, help from the field's
+``metadata["help"]``). :func:`resolve_configs` then layers the values: dataclass defaults, then a
+``--config`` YAML, then flags given on the command line or through an option's environment
+variable.
+
+Supported field types: ``bool``, ``int``, ``float``, ``str``, ``pathlib.Path``, ``Literal[...]`` of
+strings, and ``tuple[str, ...]`` (a repeatable flag; a list in YAML). A field without a default is
+required: when neither the YAML nor a flag sets it, it gets the flag's empty value (``()`` for a
+tuple), and the dataclass's own ``__post_init__`` decides whether that is an error.
+
+This module stays free of heavy imports: options are generated when the CLI is imported.
+"""
+import dataclasses
+import difflib
+import typing
+from pathlib import Path
+
+import click
+import yaml
+from click.core import ParameterSource
+
+
+class ConfigError(click.UsageError):
+    """A config value is unknown or has the wrong type."""
+
+
+def _fields(config_cls):
+    return zip(dataclasses.fields(config_cls), typing.get_type_hints(config_cls).values())
+
+
+def _is_str_tuple(tp) -> bool:
+    return typing.get_origin(tp) is tuple and typing.get_args(tp) == (str, ...)
+
+
+def _click_type(tp):
+    if typing.get_origin(tp) is typing.Literal:
+        return click.Choice(typing.get_args(tp))
+    if tp is Path:
+        return click.Path(path_type=Path)
+    if _is_str_tuple(tp):
+        return click.STRING
+    if tp in (int, float, str):
+        return tp
+    raise TypeError(f"Unsupported config field type {tp!r}.")
+
+
+def _has_default(field) -> bool:
+    return field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+
+
+def _default(field):
+    return field.default if field.default is not dataclasses.MISSING else field.default_factory()
+
+
+def _option(field, tp):
+    """Return a click option decorator for one config field."""
+    flag = field.name.replace("_", "-")
+    attrs = {"help": field.metadata.get("help"), "envvar": field.metadata.get("envvar"),
+             "show_envvar": bool(field.metadata.get("envvar"))}
+    if _has_default(field):
+        attrs.update(default=_default(field), show_default=True)
+    else:
+        attrs["help"] = f"{attrs['help'] or ''} [required]".strip()
+    if tp is bool:
+        return click.option(f"--{flag}/--no-{flag}", field.name, **attrs)
+    return click.option(f"--{flag}", field.name, type=_click_type(tp), multiple=_is_str_tuple(tp), **attrs)
+
+
+def config_options(*config_classes):
+    """Decorate a click command with one option per field of ``config_classes``."""
+    names = [f.name for cls in config_classes for f in dataclasses.fields(cls)]
+    duplicates = {n for n in names if names.count(n) > 1}
+    if duplicates:
+        raise ValueError(f"Config fields defined more than once: {sorted(duplicates)}.")
+    options = [_option(f, tp) for cls in config_classes for f, tp in _fields(cls)]
+
+    def decorator(command):
+        for option in reversed(options):
+            command = option(command)
+        return command
+
+    return decorator
+
+
+def _yaml_value(name: str, value, tp):
+    """Check a YAML value against a field type; return it in the field's type."""
+    def wrong(expected):
+        return ConfigError(f"Config key {name!r} must be {expected}, got {value!r}.")
+
+    if tp is bool:
+        if not isinstance(value, bool):
+            raise wrong("true or false")
+        return value
+    if tp is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise wrong("an integer")
+        return value
+    if tp is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise wrong("a number")
+        return float(value)
+    if tp is str:
+        if not isinstance(value, str):
+            raise wrong("a string")
+        return value
+    if tp is Path:
+        if not isinstance(value, str):
+            raise wrong("a path")
+        return Path(value)
+    if typing.get_origin(tp) is typing.Literal:
+        if value not in typing.get_args(tp):
+            raise wrong(f"one of {list(typing.get_args(tp))}")
+        return value
+    if _is_str_tuple(tp):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise wrong("a list of strings")
+        return tuple(value)
+    raise TypeError(f"Unsupported config field type {tp!r}.")
+
+
+def read_config_yaml(path) -> dict:
+    """Read a flat YAML mapping of config field names to values."""
+    with open(path) as handle:
+        values = yaml.safe_load(handle)
+    if values is None:
+        return {}
+    if not isinstance(values, dict):
+        raise ConfigError(f"{path} must contain a YAML mapping of config keys to values.")
+    return values
+
+
+def resolve_configs(ctx: click.Context, yaml_values: dict, *config_classes):
+    """Build one instance per config class from defaults < ``yaml_values`` < command-line flags.
+
+    Raises :class:`ConfigError` for unknown YAML keys and YAML values of the wrong type.
+    """
+    known = {f.name: (cls, f, tp) for cls in config_classes for f, tp in _fields(cls)}
+    unknown = sorted(set(yaml_values) - set(known))
+    if unknown:
+        hints = [f"{key!r} (did you mean {match[0]!r}?)" if (match := difflib.get_close_matches(key, known, 1))
+                 else repr(key) for key in unknown]
+        raise ConfigError(f"Unknown config key(s): {', '.join(hints)}.")
+    explicit = {ParameterSource.COMMANDLINE, ParameterSource.ENVIRONMENT}
+    values = {cls: {} for cls in config_classes}
+    for name, (cls, field, tp) in known.items():
+        if ctx.get_parameter_source(name) in explicit:
+            values[cls][name] = ctx.params[name]
+        elif name in yaml_values:
+            values[cls][name] = _yaml_value(name, yaml_values[name], tp)
+        elif not _has_default(field):
+            values[cls][name] = ctx.params[name]
+    return tuple(cls(**values[cls]) for cls in config_classes)
+
+
+def config_to_yaml_dict(*configs) -> dict:
+    """Flatten config instances into YAML-safe values that :func:`resolve_configs` reads back."""
+    def plain(value):
+        if isinstance(value, Path):
+            return str(value)
+        if isinstance(value, tuple):
+            return list(value)
+        return value
+
+    return {f.name: plain(getattr(c, f.name)) for c in configs for f in dataclasses.fields(c)}
