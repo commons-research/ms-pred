@@ -55,7 +55,7 @@ A different torch build produces the same flips. On torch 2.15 the inputs to the
 | numpy | 1.26.4 |
 | rdkit | 2025.03.6 |
 
-Installed through the `cpu` extra of `pyproject.toml`. Capture commands, run from the repository root:
+Installed through what was then the `cpu` extra of `pyproject.toml`; the `legacy-dgl` extra now carries the same torch, dgl and NumPy pins (on Python 3.12, since `requires-python` is `>=3.12`). Capture commands, run from the repository root:
 
 ```sh
 python tests/references/glacier/capture.py rwpe

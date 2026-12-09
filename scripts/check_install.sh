@@ -18,8 +18,8 @@ trap 'rm -rf "$workdir"' EXIT
 
 for extra in "${extras[@]}"; do
     case "$extra" in
-        cpu) torch_local=cpu ;;
-        gpu) torch_local=cu132 ;;
+        cpu) expected_torch=2.15.0+cpu ;;
+        gpu) expected_torch=2.15.0+cu132 ;;
         *) echo "unknown extra: $extra" >&2; exit 2 ;;
     esac
 
@@ -27,7 +27,7 @@ for extra in "${extras[@]}"; do
     env_dir="$workdir/$extra"
     UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --extra "$extra"
 
-    "$env_dir/bin/python" - "$torch_local" <<'PY'
+    "$env_dir/bin/python" - "$expected_torch" <<'PY'
 import sys
 
 import numpy
@@ -35,7 +35,7 @@ import torch
 
 import ms_pred.glacier.joint_model  # noqa: F401  GLACIER must import without dgl
 
-expected_torch = f"2.15.0+{sys.argv[1]}"
+expected_torch = sys.argv[1]
 assert torch.__version__ == expected_torch, f"torch {torch.__version__}, expected {expected_torch}"
 assert numpy.__version__.split(".")[0] == "2", f"NumPy {numpy.__version__}, expected 2.x"
 try:
@@ -48,8 +48,9 @@ print(f"ok: torch {torch.__version__}, NumPy {numpy.__version__}, no dgl")
 PY
 
     echo "== $extra: uv must refuse --extra $extra --extra legacy-dgl"
-    if UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --dry-run --extra "$extra" --extra legacy-dgl; then
-        echo "uv accepted --extra $extra --extra legacy-dgl" >&2
+    refusal=$(UV_PROJECT_ENVIRONMENT="$env_dir" uv sync --dry-run --extra "$extra" --extra legacy-dgl 2>&1 || true)
+    if ! grep -q "are incompatible with the declared conflicts" <<<"$refusal"; then
+        printf 'uv did not refuse --extra %s --extra legacy-dgl as a declared conflict:\n%s\n' "$extra" "$refusal" >&2
         exit 1
     fi
     echo "ok: refused"

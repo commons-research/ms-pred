@@ -21,3 +21,4 @@ Models not yet ported keep dgl behind a lazy import, installable only through a 
 - The main install tracks current torch, NumPy and Python.
 - Until ported, ICEBERG, SCARF, MARASON and the dgl-based baselines run only under the `legacy-dgl` extra.
 - Each later port follows the same rule: existing checkpoints must still load and match within float tolerance.
+- "Within float tolerance" holds per value for deterministic outputs such as the positional encoding. Predicted spectra are compared by cosine similarity (≥ 0.99) instead: on a different torch build, ~1e-7 kernel noise swaps which of two near-tied atoms the fragment selection picks, so per-peak intensities move even though nothing regressed (`tests/references/glacier/README.md`).
