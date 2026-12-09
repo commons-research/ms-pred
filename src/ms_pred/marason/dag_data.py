@@ -451,7 +451,7 @@ class TreeProcessor:
 
     def add_pe_embed(self, graph):
         pe_embeds = nn_utils.random_walk_pe(
-            graph, k=self.pe_embed_k, eweight_name="e_ind"
+            *graph.edges(), graph.num_nodes(), k=self.pe_embed_k, edge_weight=graph.edata["e_ind"]
         )
         graph.ndata["h"] = torch.cat((graph.ndata["h"], pe_embeds), -1).float()
         return graph

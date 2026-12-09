@@ -13,9 +13,10 @@ import pandas as pd
 import pytest
 from rdkit import Chem
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
 from ms_pred.glacier.dataset import TreeProcessor
+from ms_pred.nn_utils import random_walk_pe
 
 REFERENCE_DIR = Path(__file__).parent / "references" / "glacier"
 
@@ -79,6 +80,21 @@ def test_massspecgym_checkpoint_predicts_reference_spectrum(massspecgym_model, m
 
 @pytest.mark.parametrize("smiles,expected", _RWPE_CASES, ids=[smi for smi, _ in _RWPE_CASES])
 def test_graphormer_input_random_walk_pe_matches_dgl_reference(smiles, expected):
-    processor = TreeProcessor(pe_embed_k=PE_K, root_encode="graphormer")
+    processor = TreeProcessor(pe_embed_k=PE_K)
     x = processor.create_graphormer_input(Chem.MolFromSmiles(smiles))["x"]
     np.testing.assert_allclose(x[:, -PE_K:].numpy(), expected, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("smiles,expected", _RWPE_CASES, ids=[smi for smi, _ in _RWPE_CASES])
+def test_random_walk_pe_with_zero_steps_returns_the_one_step_dgl_column(smiles, expected):
+    # The dgl-era implementation emits one column for k=0, and ICEBERG models are sized for it.
+    adj = Chem.rdmolops.GetAdjacencyMatrix(Chem.MolFromSmiles(smiles), useBO=True)
+    src, dst = np.nonzero(adj)
+    pe = random_walk_pe(
+        torch.from_numpy(src),
+        torch.from_numpy(dst),
+        num_nodes=adj.shape[0],
+        k=0,
+        edge_weight=torch.tensor(adj[(src, dst)], dtype=torch.float32),
+    )
+    np.testing.assert_allclose(pe.numpy(), expected[:, :1], rtol=0, atol=1e-6)

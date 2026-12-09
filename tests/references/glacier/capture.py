@@ -7,6 +7,9 @@ Run from the repository root with the ``cpu`` extra installed (torch 2.2.1, dgl 
 
 Writes ``rwpe.npz``, ``molecules.tsv`` and ``spectra.tsv`` next to this file. They are
 consumed by ``tests/test_glacier_references.py``; see ``README.md`` here for provenance.
+
+It calls the dgl-based ``nn_utils.random_walk_pe`` and GLACIER code of commit c636997,
+which this script must be run against; later commits replaced both.
 """
 import argparse
 import platform

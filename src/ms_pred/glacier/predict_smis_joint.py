@@ -50,7 +50,7 @@ from rdkit import RDLogger
 from ms_pred.common import chem_utils
 
 # ms_pred.GLACIER.joint_model / dataset pull in the heavy stack (pytorch_lightning,
-# dgl, LinSATNet, pygmtools). They are imported lazily (see _lazy_imports) so the
+# LinSATNet, pygmtools). They are imported lazily (see _lazy_imports) so the
 # spawn-based prepare_entry worker pool -- which re-imports this module just to run
 # prepare_entry and never touches the model/dataset -- does not pay that ~30s/worker
 # import cost (which otherwise balloons pool startup to minutes).
@@ -377,7 +377,6 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
 
     tree_processor = glacier_dataset.TreeProcessor(
         pe_embed_k=model.pe_embed_k,
-        root_encode="graphormer",
         embed_elem_group=model.embed_elem_group,
         multi_hop_max_dist=model.multi_hop_max_dist,
     )
@@ -407,7 +406,7 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
         batch_size=kwargs["batch_size"],
     )
     if num_workers > 0:
-        # Fork (not spawn) so workers inherit the already-imported torch/dgl/rdkit/
+        # Fork (not spawn) so workers inherit the already-imported torch/rdkit/
         # ms_pred stack instead of re-importing it (which costs minutes per pool for
         # this model). Safe only because we fork BEFORE the parent touches CUDA and
         # the workers are CPU-only. pin_memory is left off so its CUDA-allocating

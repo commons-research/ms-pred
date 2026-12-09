@@ -5,32 +5,29 @@ import copy
 import math
 import numpy as np
 
+from typing import TYPE_CHECKING
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import einsum, nn
 from torch.nn import init
-import torch_scatter
-import dgl
 
 
 from einops import rearrange, repeat, pack, unpack
 from einops.layers.torch import Rearrange
-from packaging.version import Version
+
+from ms_pred.nn_utils.legacy_dgl import require_dgl
+
+if TYPE_CHECKING:
+    import dgl
 
 
-if Version(torch.__version__) > Version('2.0.0'):
-    _TORCH_SP_SUPPORT = True  # use torch built-in sparse
-else:
-    try:
-        import torch_sparse
-        _TORCH_SP_SUPPORT = False  # use torch_sparse package
-    except:
-        raise ModuleNotFoundError("Please either install torch_sparse or upgrade to a PyTorch version that supports "
-                                  "sparse-sparse matrix multiply")
+def _dgl_modules():
+    """dgl-based layers, imported on first use so this module loads without dgl."""
+    from ms_pred.nn_utils import dgl_modules
 
-from dgl.backend import pytorch as dgl_F
-import ms_pred.nn_utils.dgl_modules as dgl_mods
+    return dgl_modules
 
 
 def get_clones(module, N):
@@ -186,7 +183,7 @@ class GINE(nn.Module):
                 nn.ReLU(),
                 nn.Linear(hidden_size, hidden_size),
             )
-            temp_layer = dgl_mods.GINEConv(apply_func=apply_fn, init_eps=0)
+            temp_layer = _dgl_modules().GINEConv(apply_func=apply_fn, init_eps=0)
             self.layers.append(temp_layer)
 
         self.layers = nn.ModuleList(self.layers)
@@ -234,7 +231,7 @@ class GGNN(nn.Module):
             num_step_message_passing (int): Number of message passing steps
         """
         super().__init__()
-        self.model = dgl_mods.GatedGraphConv(
+        self.model = _dgl_modules().GatedGraphConv(
             in_feats=hidden_size,
             out_feats=hidden_size,
             n_steps=num_step_message_passing,
@@ -281,7 +278,7 @@ class PNA(nn.Module):
             num_step_message_passing (int): Number of message passing steps
         """
         super().__init__()
-        self.layer = dgl_mods.PNAConv(
+        self.layer = _dgl_modules().PNAConv(
             in_size=hidden_size,
             out_size=hidden_size,
             aggregators=["mean", "max", "min", "std", "var", "sum"],
@@ -452,9 +449,9 @@ class MultiHeadAttention(nn.Module):
         values = self.proj_v(mem).view(-1, self.num_heads, self.d_head)
 
         # padding to (B, max_len_x/mem, num_heads, d_head)
-        queries = dgl_F.pad_packed_tensor(queries, lengths_x, 0)
-        keys = dgl_F.pad_packed_tensor(keys, lengths_mem, 0)
-        values = dgl_F.pad_packed_tensor(values, lengths_mem, 0)
+        queries = pad_packed_tensor(queries, lengths_x, 0)
+        keys = pad_packed_tensor(keys, lengths_mem, 0)
+        values = pad_packed_tensor(values, lengths_mem, 0)
 
         # attention score with shape (B, num_heads, max_len_x, max_len_mem)
         e = torch.einsum("bxhd,byhd->bhxy", queries, keys)
@@ -478,7 +475,7 @@ class MultiHeadAttention(nn.Module):
             out.contiguous().view(batch_size, max_len_x, self.num_heads * self.d_head)
         )
         # pack tensor
-        out = dgl_F.pack_padded_tensor(out, lengths_x)
+        out = pack_padded_tensor(out, lengths_x)
         return out
 
     def forward(self, x, mem, lengths_x, lengths_mem):
@@ -1085,103 +1082,74 @@ def pad_packed_tensor(input, lengths, value):
 
 def pack_padded_tensor(input, lengths):
     """pack_padded_tensor"""
-    device = input.device
-    if not isinstance(lengths, torch.Tensor):
-        lengths = lengths.clone().detach().long().to(device)
-    else:
-        lengths = lengths.to(device)
-    max_len = (lengths.max()).item()
-
-    batch_size = len(lengths)
-    packed_tensors = []
-    for i in range(batch_size):
-        packed_tensors.append(input[i, :lengths[i].item()])
-    packed_tensors = torch.cat(packed_tensors)
-    return packed_tensors
-    
+    lengths = lengths.to(input.device)
+    mask = torch.arange(input.shape[1], device=input.device) < lengths.unsqueeze(1)
+    return input[mask]
 
 
-def random_walk_pe(g, k, eweight_name=None):
+
+def random_walk_pe(
+    src: torch.Tensor,
+    dst: torch.Tensor,
+    num_nodes: int,
+    k: int,
+    edge_weight: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Random Walk Positional Encoding, as introduced in
     `Graph Neural Networks with Learnable Structural and Positional Representations
     <https://arxiv.org/abs/2110.07875>`__
 
-    This function computes the random walk positional encodings as landing probabilities
-    from 1-step to k-step, starting from each node to itself.
+    Landing probabilities of returning to the start node after 1 to k steps of a random
+    walk whose transition weights are the edge weights normalized over each source node.
 
-    Parameters
-    ----------
-    g : DGLGraph
-        The input graph. Must be homogeneous.
-    k : int
-        The number of random walk steps. The paper found the best value to be 16 and 20
-        for two experiments.
-    eweight_name : str, optional
-        The name to retrieve the edge weights. Default: None, not using the edge weights.
+    Args:
+        src: Source node index of each directed edge, shape ``[M]``.
+        dst: Destination node index of each directed edge, shape ``[M]``.
+        num_nodes: Number of nodes ``N``; nodes without edges get all-zero rows.
+        k: Number of random walk steps. ``k=0`` behaves like ``k=1`` (one column), as the
+            dgl-based implementation that trained the existing checkpoints did.
+        edge_weight: Weight of each edge, shape ``[M]`` or ``[M, 1]``. Defaults to 1.
 
-    Returns
-    -------
-    Tensor
-        The random walk positional encodings of shape :math:`(N, k)`, where :math:`N` is the
-        number of nodes in the input graph.
-
-    Example
-    -------
-    >>> import dgl
-    >>> g = dgl.graph(([0,1,1], [1,1,0]))
-    >>> dgl.random_walk_pe(g, 2)
-    tensor([[0.0000, 0.5000],
-            [0.5000, 0.7500]])
+    Returns:
+        Encodings of shape ``[N, max(k, 1)]``.
     """
-    device = g.device
-    N = g.num_nodes()  # number of nodes
-    M = g.num_edges()  # number of edges
-
-    row, col = g.edges()
-
-    if eweight_name is None:
-        value = torch.ones(M, device=device)
+    device = src.device
+    src = src.long()
+    dst = dst.long()
+    if edge_weight is None:
+        value = torch.ones(src.shape[0], device=device)
     else:
-        value = g.edata[eweight_name].squeeze().to(device)
-    # value_norm = torch_scatter.scatter(value, col, dim_size=N, reduce='sum').clamp(min=1)[col]
-    value_norm = torch_scatter.scatter(value, row, dim_size=N, reduce='sum')[row] + 1e-30
-    value = value / value_norm
+        value = edge_weight.reshape(-1).to(device)
+    out_weight = torch.zeros(num_nodes, dtype=value.dtype, device=device).scatter_add_(0, src, value)
+    value = value / (out_weight[src] + 1e-30)
 
-    if N <= 2_000:  # Dense code path for faster computation:
-        adj = torch.zeros((N, N), device=row.device)
-        adj[row, col] = value
-        loop_index = torch.arange(N, device=row.device)
-    elif _TORCH_SP_SUPPORT:
-        adj = torch.sparse_coo_tensor(indices=torch.stack((row, col)), values=value, size=(N, N))
+    if num_nodes <= 2_000:  # Dense code path for faster computation
+        adj = torch.zeros((num_nodes, num_nodes), device=device)
+        adj[src, dst] = value
     else:
-        adj = torch_sparse.SparseTensor(row=row, col=col, value=value, sparse_sizes=(N, N))
+        adj = torch.sparse_coo_tensor(torch.stack((src, dst)), value, size=(num_nodes, num_nodes))
 
     def get_pe(out: torch.Tensor) -> torch.Tensor:
-        if not _TORCH_SP_SUPPORT and isinstance(out, torch_sparse.SparseTensor):
-            return out.get_diag()
-        elif _TORCH_SP_SUPPORT and out.is_sparse:
-            out = out.coalesce()
-            row, col = out.indices()
-            value = out.values()
-            select = row == col
-            ret_val = torch.zeros(N, dtype=out.dtype, device=out.device)
-            ret_val[row[select]] = value[select]
-            return ret_val
-        return out[loop_index, loop_index]
+        if not out.is_sparse:
+            return out.diagonal()
+        out = out.coalesce()
+        row, col = out.indices()
+        select = row == col
+        diag = torch.zeros(num_nodes, dtype=out.dtype, device=device)
+        diag[row[select]] = out.values()[select]
+        return diag
 
     out = adj
     pe_list = [get_pe(out)]
     for _ in range(k - 1):
         out = out @ adj
         pe_list.append(get_pe(out))
-
-    pe = torch.stack(pe_list, dim=-1)
-
-    return pe
+    return torch.stack(pe_list, dim=-1)
 
 
 def split_dgl_batch(batch: dgl.DGLGraph, max_dgl_edges, frag_hashes, rev_idx, frag_form_vecs):
     if batch.num_edges() > max_dgl_edges and batch.batch_size > 1:
+        dgl = require_dgl()
         split = batch.batch_size // 2
         list_of_graphs = dgl.unbatch(batch)
         new_batch1 = split_dgl_batch(dgl.batch(list_of_graphs[:split]), max_dgl_edges,

@@ -103,12 +103,11 @@ def predict():
     num_workers = kwargs.get("num_workers", 0)
 
     tree_processor = dataset.TreeProcessor(
-        pe_embed_k=pe_embed_k, root_encode="graphormer", 
+        pe_embed_k=pe_embed_k,
         embed_elem_group=embed_elem_group, multi_hop_max_dist=model.multi_hop_max_dist
     )
     pred_dataset = dataset.IntenPredDataset(
         df,
-        root_encode="graphormer",
         embed_elem_group=embed_elem_group,
         tree_processor=tree_processor,
         num_workers=num_workers,

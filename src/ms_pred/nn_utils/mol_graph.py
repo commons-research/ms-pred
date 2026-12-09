@@ -7,7 +7,9 @@ and bonds. Inspired by the dgllife library.
 from rdkit import Chem
 import numpy as np
 import torch
-import dgl
+from ms_pred.nn_utils.legacy_dgl import require_dgl
+
+dgl = require_dgl()
 import ms_pred.nn_utils.nn_utils as nn_utils
 
 atom_feat_registry = {}
@@ -153,10 +155,7 @@ class MolDGLGraph:
         g.edata["e"] = bond_feats
 
         if self.pe_embed_k > 0:
-            pe_embeds = nn_utils.random_walk_pe(
-                g,
-                k=self.pe_embed_k,
-            )
+            pe_embeds = nn_utils.random_walk_pe(*g.edges(), g.num_nodes(), k=self.pe_embed_k)
             g.ndata["h"] = torch.cat((g.ndata["h"], pe_embeds), -1)
 
         return g

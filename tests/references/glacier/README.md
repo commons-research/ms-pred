@@ -22,7 +22,7 @@ The molecules cover:
 - `C=CC#N`, `c1ccccc1`: single, double, triple and aromatic bond weights
 - `CC`, caffeine, aspirin: further reference molecules
 
-The test reads the last 14 columns of `TreeProcessor(pe_embed_k=14, root_encode="graphormer").create_graphormer_input(mol)["x"]` and compares them with `atol=1e-6`.
+The test reads the last 14 columns of `TreeProcessor(pe_embed_k=14).create_graphormer_input(mol)["x"]` and compares them with `atol=1e-6`.
 
 ## Spectra
 

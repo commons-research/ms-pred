@@ -9,7 +9,6 @@ import yaml
 import argparse
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any, Optional, Tuple
 import json
 
 from ms_pred.glacier import joint_model
@@ -195,7 +194,6 @@ def train_model():
     # Processor and datasets
     tree_processor = TreeProcessor(
         pe_embed_k=pe_embed_k,
-        root_encode="graphormer",
         embed_elem_group=embed_elem_group,
         multi_hop_max_dist=kwargs["multi_hop_max_dist"],
     )
@@ -205,7 +203,6 @@ def train_model():
         magma_h5=magma_h5_path,
         magma_map=name_to_json,
         num_workers=num_workers,
-        root_encode="graphormer",
         embed_elem_group=embed_elem_group,
         tree_processor=tree_processor,
         datatype="HDF5",
@@ -220,7 +217,6 @@ def train_model():
         magma_h5=magma_h5_path,
         magma_map=name_to_json,
         num_workers=num_workers,
-        root_encode="graphormer",
         embed_elem_group=embed_elem_group,
         tree_processor=tree_processor,
         datatype="HDF5",
@@ -236,7 +232,6 @@ def train_model():
         magma_h5=magma_h5_path,
         magma_map=name_to_json,
         num_workers=num_workers,
-        root_encode="graphormer",
         embed_elem_group=embed_elem_group,
         tree_processor=tree_processor,
         datatype="HDF5",

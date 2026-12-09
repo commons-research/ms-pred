@@ -1,20 +1,17 @@
-"""Fragmentation-only model using Graphormer/GNN encoder and Transformer-based decoder.
+"""Fragmentation-only model using a Graphormer encoder and Transformer-based decoder.
 
 Predicts fragment masks per molecule without intensity modeling.
 """
-from typing import Dict, Any
 import logging
 
 import torch
 import torch.nn as nn
 import pytorch_lightning as pl
 import pygmtools as pygm
-import dgl.nn as dgl_nn
 
 import ms_pred.magma.fragmentation as fragmentation
 import ms_pred.nn_utils as nn_utils
 from ms_pred.graphormer.graphormer_graph_encoder import GraphormerGraphEncoder
-import torch_scatter as ts
 import torch.nn.functional as F
 import copy
 import ms_pred.common as common
@@ -23,7 +20,6 @@ from LinSATNet import linsat_layer, init_constraints
 import math
 import numpy as np
 from ms_pred.glacier.dataset import TreeProcessor
-import dgl
 from rdkit import Chem  # type: ignore
 import functools
 
@@ -116,7 +112,6 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
 
         self.tree_processor = TreeProcessor(
             pe_embed_k=pe_embed_k,
-            root_encode="graphormer",
             embed_elem_group=embed_elem_group,
             multi_hop_max_dist=multi_hop_max_dist,
         )
@@ -208,7 +203,6 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
             )
         self.tree_processor = TreeProcessor(
             pe_embed_k=pe_embed_k,
-            root_encode="graphormer",
             embed_elem_group=embed_elem_group,
             multi_hop_max_dist=multi_hop_max_dist,
         )
@@ -1345,7 +1339,9 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
 
         key = batch_flat * self.num_bins + bin_flat
         uniq_key, inv = torch.unique(key, sorted=True, return_inverse=True)
-        pooled, _ = ts.scatter_max(inten_flat, inv, dim=0, dim_size=uniq_key.numel())
+        pooled = inten_flat.new_zeros(uniq_key.numel()).scatter_reduce_(
+            0, inv, inten_flat, reduce="amax", include_self=False
+        )
         pooled = torch.where(torch.isfinite(pooled), pooled, torch.zeros_like(pooled))
 
         out_batch = torch.div(uniq_key, self.num_bins, rounding_mode="floor")
@@ -1374,7 +1370,9 @@ class JointModel(TrainingConditionsMixin, pl.LightningModule):
         global_idx = global_idx[valid_flat]
         inten_flat = inten.reshape(-1)[valid_flat]
 
-        pooled_flat, _ = ts.scatter_max(inten_flat, global_idx, dim=0, dim_size=batch_size * self.num_bins)
+        pooled_flat = inten_flat.new_zeros(batch_size * self.num_bins).scatter_reduce_(
+            0, global_idx, inten_flat, reduce="amax", include_self=False
+        )
         pooled_flat = torch.where(torch.isfinite(pooled_flat), pooled_flat, torch.zeros_like(pooled_flat))
         return pooled_flat.view(batch_size, self.num_bins)
 

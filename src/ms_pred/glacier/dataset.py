@@ -1,6 +1,6 @@
 """Inten and Frag dataset and featurization utilities for GLACIER.
 
-- TreeProcessor: builds root representations (DGL or Graphormer tensors) and fragment targets
+- TreeProcessor: builds Graphormer root inputs and fragment targets
 - Optimized Graphormer input creation with vectorized BFS and multi-hop edge features
 - IntenDataset: merges generation inputs with simplified intensity targets
 """
@@ -9,13 +9,12 @@ from pathlib import Path
 from collections import OrderedDict
 import random
 import ast
-from typing import Dict, Any, List, Set
+from typing import Dict, Any, List, Set, TypedDict
 import logging
 
 import numpy as np
 import pandas as pd
 import torch
-import dgl
 
 from rdkit import Chem
 from rdkit.Chem import rdPartialCharges
@@ -23,40 +22,72 @@ from rdkit.Chem import rdPartialCharges
 import ms_pred.common as common
 import ms_pred.nn_utils as nn_utils
 import ms_pred.magma.fragmentation as fragmentation
-from ms_pred.iceberg.dag_data import DAGDataset, _collate_root, _unroll_pad
+from ms_pred.common.dag_dataset import DAGDataset
 import torch.nn.functional as F
 import json
 from ms_pred.iceberg.graph_mutate import mutate
 from torch.utils.data import Dataset
 
+
+class FragLite(TypedDict):
+    kept_indices: np.ndarray
+    form: str
+
+
+class GraphormerInput(TypedDict):
+    x: torch.Tensor
+    attn_bias: torch.Tensor
+    attn_edge_type: torch.Tensor
+    spatial_pos: torch.Tensor
+    degree: torch.Tensor
+    edge_input: torch.Tensor
+    num_atoms: int
+
+
+class TreeFeatures(TypedDict):
+    root_smiles: str
+    root_form: str
+    adduct_mass_shift: np.ndarray
+    frag_targs: torch.Tensor | None
+    inten_targs: np.ndarray | None
+    masses: torch.Tensor
+    collision_energy: float
+    atom_symbols: List[str]
+    root_form_vec: torch.Tensor
+    atom_form_vecs: torch.Tensor
+    adj_matrix: torch.Tensor
+    atom_hs: torch.Tensor
+    total_hs: int
+    graphormer_input: GraphormerInput
+
+
 class TreeProcessor:
     def __init__(
         self,
         pe_embed_k: int = 10,
-        root_encode: str = "gnn",
         embed_elem_group: bool = False,
         multi_hop_max_dist: int = 5,
     ):
         self.pe_embed_k = pe_embed_k
-        self.root_encode = root_encode
         self.embed_elem_group = embed_elem_group
         self.multi_hop_max_dist = multi_hop_max_dist
 
     @staticmethod
-    def _to_heavy_mol(mol: Any) -> Any:
+    def _to_heavy_mol(mol: Chem.Mol | None) -> Chem.Mol | None:
         # Drop explicit hydrogens so graph nodes correspond to heavy atoms only
         if mol is None:
             return None
         return Chem.RemoveHs(mol)
 
     # ---------- lightweight fragment ----------
-    def featurize_frag_lite(self, frag: int, engine: fragmentation.FragmentEngine) -> Dict[str, Any]:
+    def featurize_frag_lite(self, frag: int, engine: fragmentation.FragmentEngine) -> FragLite:
         kept_atom_inds, _ = engine.get_present_atoms(frag)
         form = engine.formula_from_kept_inds(kept_atom_inds)
         return {"kept_indices": np.asarray(kept_atom_inds, dtype=int), "form": form}
 
     # ---------- main tree ----------
-    def featurize_tree(self, tree: Dict[str, Any], include_inten_targs: bool = True, include_frag_targs: bool = True) -> Dict[str, Any]:
+    # `tree` is a fragmentation tree decoded from JSON (unvalidated, hence Any) or a MassSpec.
+    def featurize_tree(self, tree: Dict[str, Any] | common.MassSpec, include_inten_targs: bool = True, include_frag_targs: bool = True) -> TreeFeatures:
         root_smiles = tree["root_canonical_smiles"]
         engine = fragmentation.FragmentEngine(mol_str=root_smiles, mol_str_type="smiles", mol_str_canonicalized=True)
 
@@ -75,13 +106,6 @@ class TreeProcessor:
         mol = self._to_heavy_mol(mol)
         if mol is None:
             raise ValueError(f"Cannot create heavy-atom RDKit molecule from SMILES: {root_smiles}")
-
-        if self.root_encode == "gnn":
-            root_repr = self.rdkit_featurize(mol)
-        elif self.root_encode == "graphormer":
-            root_repr = None
-        else:
-            raise ValueError(f"Unsupported root_encode: {self.root_encode}")
 
         root_form = common.form_from_smi(root_smiles)
         adduct_mass_shift = np.array([
@@ -129,18 +153,14 @@ class TreeProcessor:
             frag_targs = None
             new_out = None
 
-        if self.pe_embed_k > 0 and self.root_encode == "gnn":
-            root_repr = self.add_pe_embed(root_repr)
-
         root_form_vec = torch.from_numpy(common.formula_to_dense(root_form))
 
         adj_matrix = Chem.rdmolops.GetAdjacencyMatrix(mol, useBO=True)
         adj_matrix = torch.from_numpy(adj_matrix).float()
 
-        graphormer_input = self.create_graphormer_input(mol, multi_hop_max_dist=self.multi_hop_max_dist) if self.root_encode == "graphormer" else None
+        graphormer_input = self.create_graphormer_input(mol, multi_hop_max_dist=self.multi_hop_max_dist)
 
         return {
-            "root_repr": root_repr,
             "root_smiles": root_smiles,
             "root_form": root_form,
             "adduct_mass_shift": adduct_mass_shift,
@@ -158,165 +178,34 @@ class TreeProcessor:
         }
 
     # ---------- PE helpers ----------
-    def add_pe_embed(self, graph: Any):
-        pe_embeds = nn_utils.random_walk_pe(graph, k=self.pe_embed_k, eweight_name="e_ind")
-        graph.ndata["h"] = torch.cat((graph.ndata["h"], pe_embeds), -1).float()
-        return graph
-
-    def get_pe_for_tensor(self, mol: Any, node_features: torch.Tensor):
+    def get_pe_for_tensor(self, mol: Chem.Mol) -> torch.Tensor:
         adj = Chem.rdmolops.GetAdjacencyMatrix(mol, useBO=True)
         src, dst = np.nonzero(adj)
-        eweights = adj[(src, dst)]
-        tmp = dgl.graph((src, dst), num_nodes=adj.shape[0])
-        tmp.ndata["h"] = node_features
-        tmp.edata["e_ind"] = torch.tensor(eweights, dtype=torch.float32)
-        pe_embeds = nn_utils.random_walk_pe(tmp, k=self.pe_embed_k, eweight_name="e_ind")
-        return pe_embeds
-
-    # ---------- RDKit featurize for DGL ----------
-    def rdkit_featurize(self, mol: Any):
-        mol = self._to_heavy_mol(mol)
-        if mol is None:
-            raise ValueError("RDKit molecule is None after hydrogen removal")
-        num_atoms = mol.GetNumAtoms()
-        try:
-            rdPartialCharges.ComputeGasteigerCharges(mol)
-        except Exception:
-            pass
-
-        # Precompute SSSR ring info for ring count features
-        sssr = Chem.GetSymmSSSR(mol)
-        atom_ring_counts = [0] * num_atoms
-        bond_ring_counts = {}
-        for bond in mol.GetBonds():
-            key = tuple(sorted((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())))
-            bond_ring_counts[key] = 0
-        for ring in sssr:
-            ring_atoms = list(ring)
-            r_len = len(ring_atoms)
-            for a in ring_atoms:
-                atom_ring_counts[a] += 1
-            for k in range(r_len):
-                a1 = ring_atoms[k]
-                a2 = ring_atoms[(k + 1) % r_len]
-                key = tuple(sorted((a1, a2)))
-                if key in bond_ring_counts:
-                    bond_ring_counts[key] += 1
-
-        node_features = []
-        for atom_idx in range(num_atoms):
-            atom = mol.GetAtomWithIdx(atom_idx)
-            feats = []
-            atomic_num = atom.GetAtomicNum()
-            feats.extend([float(atomic_num == x) for x in common.VALID_ATOM_NUM])
-            feats.append(float(atomic_num not in common.VALID_ATOM_NUM))
-            degree = atom.GetTotalDegree()-atom.GetTotalNumHs()
-            deg_oh = [float(degree == x) for x in range(common.MAX_COMMON_DEGREE + 1)]
-            deg_oh.append(float(degree > common.MAX_COMMON_DEGREE))
-            feats.extend(deg_oh)
-            formal_charge = atom.GetFormalCharge()
-            chg_oh = [float(formal_charge == x) for x in range(-common.MAX_ABS_FORMAL_CHARGE, common.MAX_ABS_FORMAL_CHARGE + 1)]
-            chg_oh.append(float(abs(formal_charge) > common.MAX_ABS_FORMAL_CHARGE))
-            feats.extend(chg_oh)
-            hyb = atom.GetHybridization()
-            hyb_oh = [float(hyb == x) for x in common.COMMON_HYBRIDIZATION]
-            hyb_oh.append(float(hyb not in common.COMMON_HYBRIDIZATION))
-            feats.extend(hyb_oh)
-            feats.append(float(atom.GetIsAromatic()))
-            nH = atom.GetTotalNumHs()
-            h_oh = [float(nH == x) for x in range(common.COMMON_MAX_HYDROGEN_COUNTS + 1)]
-            h_oh.append(float(nH >= common.COMMON_MAX_HYDROGEN_COUNTS))
-            feats.extend(h_oh)
-            # Ring presence one-hot
-            in_ring = atom.IsInRing()
-            feats.extend([float(not in_ring), float(in_ring)])
-            # Ring size one-hot
-            for rsz in common.COMMON_RING_SIZES:
-                feats.append(float(atom.IsInRingSize(rsz)))
-                feats.append(float(not atom.IsInRingSize(rsz)))
-            # Fused ring one-hot (>=2 rings)
-            arc = atom_ring_counts[atom_idx]
-            fused = arc >= 2
-            feats.extend([float(not fused), float(fused)])
-            chi = atom.GetChiralTag()
-            feats.extend([float(chi == x) for x in common.COMMON_CHIRALITY])
-            try:
-                charge = float(atom.GetProp("_GasteigerCharge"))
-                if np.isnan(charge) or np.isinf(charge):
-                    charge = 0.0
-            except Exception:
-                charge = 0.0
-            feats.append(charge)
-            if self.embed_elem_group:
-                sym = atom.GetSymbol()
-                if sym in common.ELEMENT_TO_GROUP:
-                    feats.extend(common.element_to_group[sym].tolist())
-                else:
-                    feats.extend([0.0] * common.ELEMENT_GROUP_DIM)
-            node_features.append(feats)
-
-        edge_indices = []
-        edge_features = []
-        for bond in mol.GetBonds():
-            i = bond.GetBeginAtomIdx()
-            j = bond.GetEndAtomIdx()
-            edge_indices.extend([(i, j), (j, i)])
-            feats = []
-            # Bond type one-hot (existing)
-            bt = bond.GetBondType()
-            bt_oh = [float(bt == x) for x in common.COMMON_BOND_TYPES]
-            bt_oh.append(float(bt not in common.COMMON_BOND_TYPES))
-            feats.extend(bt_oh)
-            # Conjugation one-hot [not, yes]
-            conj = bond.GetIsConjugated()
-            feats.extend([float(not conj), float(conj)])
-            # Ring presence one-hot [not, in ring]
-            in_ring = bond.IsInRing()
-            feats.extend([float(not in_ring), float(in_ring)])
-            # Ring size one-hot: a bond can belong to multiple ring sizes in fused systems
-            for rsz in common.COMMON_RING_SIZES:
-                feats.append(float(bond.IsInRingSize(rsz)))
-                feats.append(float(not bond.IsInRingSize(rsz)))
-            # Fused ring (>=2 rings) one-hot [not fused, fused]
-            brc = bond_ring_counts.get(tuple(sorted((i, j))), 0)
-            fused = brc >= 2
-            feats.extend([float(not fused), float(fused)])
-            # Stereo one-hot (existing)
-            stereo = bond.GetStereo()
-            feats.extend([float(stereo == x) for x in common.VALID_BOND_STEREO])
-            edge_features.extend([feats, feats])
-
-        if edge_indices:
-            src_nodes, dst_nodes = zip(*edge_indices)
-            assert dgl is not None, "dgl is required for GNN root encoding"
-            g = dgl.graph((src_nodes, dst_nodes), num_nodes=num_atoms)
-            g.edata["e"] = torch.tensor(edge_features, dtype=torch.float32)
-        else:
-            assert dgl is not None, "dgl is required for GNN root encoding"
-            g = dgl.graph(([], []), num_nodes=num_atoms)
-            g.edata["e"] = torch.empty((0, len(edge_features[0]) if edge_features else 12), dtype=torch.float32)
-        g.ndata["h"] = torch.tensor(node_features, dtype=torch.float32)
-        return g
+        return nn_utils.random_walk_pe(
+            torch.from_numpy(src),
+            torch.from_numpy(dst),
+            num_nodes=adj.shape[0],
+            k=self.pe_embed_k,
+            edge_weight=torch.tensor(adj[(src, dst)], dtype=torch.float32),
+        )
 
     def get_node_feats(self) -> int:
-        if self.root_encode in ("gnn", "graphormer"):
-            nf = 0
-            nf += len(common.VALID_ELEMENTS) + 1
-            nf += common.MAX_COMMON_DEGREE + 2
-            nf += common.MAX_ABS_FORMAL_CHARGE * 2 + 2
-            nf += len(common.COMMON_HYBRIDIZATION) + 1
-            nf += 1
-            nf += common.COMMON_MAX_HYDROGEN_COUNTS + 2
-            nf += 2  # ring presence one-hot
-            nf += len(common.COMMON_RING_SIZES) * 2  # ring size one-hot
-            nf += 2  # fused ring one-hot
-            nf += len(common.COMMON_CHIRALITY)
-            nf += 1
-            if self.embed_elem_group:
-                nf += common.ELEMENT_GROUP_DIM
-            nf += self.pe_embed_k
-            return nf
-        raise NotImplementedError(f"Unsupported root encoding method: {self.root_encode}")
+        nf = 0
+        nf += len(common.VALID_ELEMENTS) + 1
+        nf += common.MAX_COMMON_DEGREE + 2
+        nf += common.MAX_ABS_FORMAL_CHARGE * 2 + 2
+        nf += len(common.COMMON_HYBRIDIZATION) + 1
+        nf += 1
+        nf += common.COMMON_MAX_HYDROGEN_COUNTS + 2
+        nf += 2  # ring presence one-hot
+        nf += len(common.COMMON_RING_SIZES) * 2  # ring size one-hot
+        nf += 2  # fused ring one-hot
+        nf += len(common.COMMON_CHIRALITY)
+        nf += 1
+        if self.embed_elem_group:
+            nf += common.ELEMENT_GROUP_DIM
+        nf += self.pe_embed_k
+        return nf
 
     def get_edge_feats(self) -> int:
             nf = 0
@@ -331,10 +220,10 @@ class TreeProcessor:
     # ---------- Graphormer input ----------
     def create_graphormer_input(
         self,
-        mol: Any,
+        mol: Chem.Mol,
         spatial_pos_max: int = 1024,
         multi_hop_max_dist: int = 5,
-    ) -> Dict[str, Any]:
+    ) -> GraphormerInput:
         mol = self._to_heavy_mol(mol)
         if mol is None:
             raise ValueError("RDKit molecule is None after hydrogen removal")
@@ -418,7 +307,7 @@ class TreeProcessor:
             degrees.append(degree)
         x = torch.tensor(node_features, dtype=torch.float32)
         if self.pe_embed_k > 0:
-            pe_embeds = self.get_pe_for_tensor(mol, x)
+            pe_embeds = self.get_pe_for_tensor(mol)
             x = torch.cat((x, pe_embeds), -1).float()
 
         adj_matrix = Chem.rdmolops.GetAdjacencyMatrix(mol, useBO=False).astype(np.bool_)
@@ -528,7 +417,6 @@ class IntenDataset(DAGDataset):
         df: pd.DataFrame,
         magma_h5: Path,
         magma_map: dict,
-        root_encode: str = "gnn",
         embed_elem_group: bool = False,
         tree_processor: TreeProcessor = None,
         datatype: str = "PredSpecDB",
@@ -536,7 +424,6 @@ class IntenDataset(DAGDataset):
         **kwargs,
     ):
         super().__init__(df, magma_h5, magma_map, **kwargs)
-        self.root_encode = root_encode
         self.embed_elem_group = embed_elem_group
         self.tree_processor = tree_processor
         self.read_tree = self.tree_processor.featurize_tree
@@ -581,10 +468,6 @@ class IntenDataset(DAGDataset):
         masses_padded = torch.nn.utils.rnn.pad_sequence(masses, batch_first=True)
         adduct_mass_shifts = torch.from_numpy(np.stack([item["adduct_mass_shift"] for item in batch])).float()
 
-        if dgl is not None and isinstance(batch[0]["root_repr"], dgl.DGLGraph):
-            batched_reprs = _collate_root(batch)
-        else:
-            batched_reprs = None
         adducts = torch.FloatTensor([item["adduct"] for item in batch])
         collision_engs = torch.FloatTensor([float(item["collision_energy"]) for item in batch])
         supply_instrument = "instrument" in batch[0]
@@ -629,43 +512,39 @@ class IntenDataset(DAGDataset):
             padded_adj_matrices.append(padded_adj)
         adj_matrices_batch = torch.stack(padded_adj_matrices, dim=0)
 
-        graphormer_inputs = [item["graphormer_input"] for item in batch if item["graphormer_input"] is not None]
-        graphormer_batch = None
-        if graphormer_inputs:
-            max_nodes_gf = max(gf['x'].shape[0] for gf in graphormer_inputs)
-            max_dist = max(gf['edge_input'].shape[2] for gf in graphormer_inputs)
-            node_feat_dim = graphormer_inputs[0]['x'].shape[1]
-            edge_feat_dim = graphormer_inputs[0]['attn_edge_type'].shape[2]
-            batch_size = len(graphormer_inputs)
+        graphormer_inputs = [item["graphormer_input"] for item in batch]
+        max_nodes_gf = max(gf['x'].shape[0] for gf in graphormer_inputs)
+        max_dist = max(gf['edge_input'].shape[2] for gf in graphormer_inputs)
+        node_feat_dim = graphormer_inputs[0]['x'].shape[1]
+        edge_feat_dim = graphormer_inputs[0]['attn_edge_type'].shape[2]
+        batch_size = len(graphormer_inputs)
 
-            x_batch = torch.zeros([batch_size, max_nodes_gf, node_feat_dim], dtype=torch.float32)
-            attn_bias_batch = torch.full([batch_size, max_nodes_gf + 1, max_nodes_gf + 1], -99999, dtype=torch.float32)
-            attn_edge_type_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf, edge_feat_dim], dtype=torch.float32)
-            spatial_pos_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf], dtype=torch.long)
-            degree_batch = torch.zeros([batch_size, max_nodes_gf], dtype=torch.long)
-            edge_input_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf, max_dist, edge_feat_dim], dtype=torch.float32)
+        x_batch = torch.zeros([batch_size, max_nodes_gf, node_feat_dim], dtype=torch.float32)
+        attn_bias_batch = torch.full([batch_size, max_nodes_gf + 1, max_nodes_gf + 1], -99999, dtype=torch.float32)
+        attn_edge_type_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf, edge_feat_dim], dtype=torch.float32)
+        spatial_pos_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf], dtype=torch.long)
+        degree_batch = torch.zeros([batch_size, max_nodes_gf], dtype=torch.long)
+        edge_input_batch = torch.zeros([batch_size, max_nodes_gf, max_nodes_gf, max_dist, edge_feat_dim], dtype=torch.float32)
 
-            for i, gf_input in enumerate(graphormer_inputs):
-                num_nodes = gf_input['x'].shape[0]
-                edge_dist = gf_input['edge_input'].shape[2]
-                x_batch[i, :num_nodes] = gf_input['x']
-                attn_bias_batch[i, :num_nodes+1, :num_nodes+1] = gf_input['attn_bias']
-                attn_edge_type_batch[i, :num_nodes, :num_nodes] = gf_input['attn_edge_type']
-                spatial_pos_batch[i, :num_nodes, :num_nodes] = gf_input['spatial_pos']
-                degree_batch[i, :num_nodes] = gf_input['degree']
-                edge_input_batch[i, :num_nodes, :num_nodes, :edge_dist] = gf_input['edge_input']
+        for i, gf_input in enumerate(graphormer_inputs):
+            num_nodes = gf_input['x'].shape[0]
+            edge_dist = gf_input['edge_input'].shape[2]
+            x_batch[i, :num_nodes] = gf_input['x']
+            attn_bias_batch[i, :num_nodes+1, :num_nodes+1] = gf_input['attn_bias']
+            attn_edge_type_batch[i, :num_nodes, :num_nodes] = gf_input['attn_edge_type']
+            spatial_pos_batch[i, :num_nodes, :num_nodes] = gf_input['spatial_pos']
+            degree_batch[i, :num_nodes] = gf_input['degree']
+            edge_input_batch[i, :num_nodes, :num_nodes, :edge_dist] = gf_input['edge_input']
 
-            graphormer_batch = {
-                'x': x_batch,
-                'attn_bias': attn_bias_batch,
-                'attn_edge_type': attn_edge_type_batch,
-                'spatial_pos': spatial_pos_batch,
-                'degree': degree_batch,
-                'edge_input': edge_input_batch,
-            }
-            num_atoms = torch.tensor([gf['num_atoms'] for gf in graphormer_inputs], dtype=torch.long)
-        else:
-            num_atoms = batched_reprs.batch_num_nodes()
+        graphormer_batch = {
+            'x': x_batch,
+            'attn_bias': attn_bias_batch,
+            'attn_edge_type': attn_edge_type_batch,
+            'spatial_pos': spatial_pos_batch,
+            'degree': degree_batch,
+            'edge_input': edge_input_batch,
+        }
+        num_atoms = torch.tensor([gf['num_atoms'] for gf in graphormer_inputs], dtype=torch.long)
 
         if batch[0]['inten_targs'] is not None:
             inten_targs_padded = torch.nn.utils.rnn.pad_sequence([torch.from_numpy(item['inten_targs']) for item in batch], batch_first=True)
@@ -676,7 +555,6 @@ class IntenDataset(DAGDataset):
         output = {
             "smis": smis,
             "names": names,
-            "root_reprs": batched_reprs,
             "frag_targs": frag_targs,
             "adducts": adducts,
             "collision_engs": collision_engs,
@@ -702,7 +580,6 @@ class IntenContrDataset(IntenDataset):
         df: pd.DataFrame,
         magma_h5: Path,
         magma_map: dict,
-        root_encode: str = "gnn",
         embed_elem_group: bool = False,
         tree_processor: TreeProcessor = None,
         datatype: str = "PredSpecDB",
@@ -719,7 +596,6 @@ class IntenContrDataset(IntenDataset):
             df,
             magma_h5,
             magma_map,
-            root_encode,
             embed_elem_group,
             tree_processor,
             datatype,
@@ -884,7 +760,6 @@ class IntenPredDataset(Dataset):
         self,
         df: pd.DataFrame,
         tree_processor: TreeProcessor,
-        root_encode: str = "gnn",
         embed_elem_group: bool = False,
         num_workers: int = 0,
         sort_for_batching: bool = True,
@@ -893,7 +768,6 @@ class IntenPredDataset(Dataset):
     ):
         self.df = df.copy()
         self.tree_processor = tree_processor
-        self.root_encode = root_encode
         self.embed_elem_group = embed_elem_group
         self.num_workers = num_workers
         # Per-worker cache of featurized molecules so create_graphormer_input()

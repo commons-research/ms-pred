@@ -9,12 +9,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn import init
+
+from ms_pred.nn_utils.legacy_dgl import require_dgl
+
+dgl = require_dgl()
 import dgl.function as fn
-
-
 from dgl.nn import expand_as_pair
 import dgl.nn as dgl_nn
-import dgl
 
 gcn_msg = fn.copy_u(u="h", out="m")
 gcn_reduce = fn.sum(msg="m", out="h")
