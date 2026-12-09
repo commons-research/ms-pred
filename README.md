@@ -371,12 +371,11 @@ training, and predict calls can be made using the following scripts respectively
 You can use `python launcher_scripts/run_from_config.py configs/marason/marason_inten_test_nist.yaml` to generate relevant analysis and visualizations in the MARASON paper. You can draw the matching pattern and the spectra visualization by setting `draw` and `plot-spec` to be true respectively. If you want to do the similarity-grouped analysis described in the paper, set `draw` and `plot-spec` to be false. The bootstrap analysis for MassSpecGym retrieval task can be carried out by running `analysis/msg_bootstrap.py`.
 
 ### GLACIER
-GLACIER is the first ms/ms machine learning model that predicts multi-breakpoint fragmentation process in single pass. You can reproduce the experiments in our paper with the following scripts.
+GLACIER is the first ms/ms machine learning model that predicts multi-breakpoint fragmentation process in single pass. It runs through the `ms-pred glacier` commands below.
 
-1. *Add spectral intensity to the magma heuristics prediction*: `run_scripts/glacier/add_inten.sh`
-2. *Train model*: `run_scripts/glacier/01_train_joint.sh`   
-3. *Predict spectral intensity*: `run_scripts/glacier/02_predict_inten.py`     
-4. *Retrieval*: `run_scripts/glacier/03_run_retrieval.py` 
+*Install*: GLACIER needs no dgl, so install with the `gpu` extra (`uv sync --extra gpu`) or, for CPU only, the `cpu` extra (`uv sync --extra cpu`); see [Install & setup](#setup).
+
+*Data*: after the [ICEBERG and GLACIER Processing](#iceberg-and-glacier-processing) steps, add spectral intensity to the MAGMa fragmentation trees with `run_scripts/glacier/add_inten.sh`.
 
 We provide a [checkpoint](https://www.dropbox.com/scl/fo/r82eluc6qhm48h9b4xgze/AK_SVKXUOcJlGk8TnC6na9I?rlkey=c4upk39c21h6go4rbzxfmd9jo&st=ej5jyzdp&dl=0) of GLACIER trained on the MassSpecGym dataset.
 
@@ -413,6 +412,14 @@ ms-pred glacier retrieve --checkpoint best.ckpt --dataset nist20 --candidates da
 This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on. Run `ms-pred glacier retrieve --help` for all options.
 
 > You need two GPUs with at least 24GB RAM to train GLACIER (we used NVIDIA A5000 for development). 
+
+On a Slurm cluster, `launcher_scripts/ms_pred_slurm.sh` wraps one `ms-pred` call; everything after the script name is passed to `ms-pred`:
+
+```sh
+sbatch launcher_scripts/ms_pred_slurm.sh glacier train --config configs/glacier/train_nist20.yaml --seed 1
+```
+
+Edit its `#SBATCH` lines for your cluster. `launcher_scripts/glacier_seeds_splits.sh` is an example loop submitting one training job per seed and split.
 
 ### SCARF
 

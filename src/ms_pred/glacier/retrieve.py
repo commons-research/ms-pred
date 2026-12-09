@@ -3,8 +3,8 @@
 Predicts a spectrum for every candidate structure with ``ms_pred.glacier.predict``, then ranks each
 spectrum's candidates with ``ms_pred.retrieval.retrieval_benchmark``, once per distance function.
 """
-import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 from ms_pred.glacier.predict import predict
 from ms_pred.retrieval import retrieval_benchmark
@@ -39,7 +39,7 @@ def retrieve(options: dict) -> list[Path]:
         "dedup": True, "sparse_k": options["sparse_k"], "num_h5_chunks": options["num_h5_chunks"],
         "local_write_dir": options["local_write_dir"], "write": True, "debug": False,
     })
-    return [retrieval_benchmark.main(argparse.Namespace(
+    return [retrieval_benchmark.main(SimpleNamespace(
         dataset=options["dataset"], data_root=options["data_root"], formula_dir_name=options["formula_dir_name"],
         pred_file=str(save_dir / PRED_NAME), outfile=None, dist_fn=dist_fn,
         ignore_parent_peak=options["ignore_parent_peak"], num_bins=options["num_bins"],
