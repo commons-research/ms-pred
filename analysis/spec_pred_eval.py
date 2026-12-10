@@ -324,8 +324,9 @@ def main(args):
         final_output[f"std_{k}"] = float(np.std(v))
         final_output[f"sem_{k}"] = float(sem(v))
 
+    # With no matched prediction there is nothing to group; the YAML still reports num_unmatched.
     df = pd.DataFrame(output_entries)
-    for grouped_key in ["mass_bin", "collision_bin", "ion_type"]:
+    for grouped_key in ["mass_bin", "collision_bin", "ion_type"] if output_entries else []:
         df_grouped = pd.concat(
             [df.groupby(grouped_key).mean(numeric_only=True), df.groupby(grouped_key).size()], axis=1
         )
