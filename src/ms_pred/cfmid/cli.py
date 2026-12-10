@@ -1,0 +1,53 @@
+"""``ms-pred cfmid`` commands.
+
+CFM-ID is run, never trained, here: the only command is ``predict``. RDKit and the prediction
+code are imported inside it so that ``ms-pred --help`` stays fast.
+"""
+import os
+from datetime import datetime
+from pathlib import Path
+
+import click
+
+from ms_pred.model_registry import MODEL_REGISTRY
+
+
+@click.group()
+def cfmid():
+    """CFM-ID 4.0: third-party fragmentation baseline, run in its Docker image."""
+
+
+@cfmid.command()
+@click.option("--labels", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
+              help="Labels TSV with spec, smiles and ionization columns; collision energies are ignored.")
+@click.option("--save-dir", type=click.Path(file_okay=False, path_type=Path),
+              default=lambda: Path("results") / f"{datetime.now().astimezone():%Y_%m_%d}_cfmid_predict",
+              show_default="results/<date>_cfmid_predict",
+              help="Directory for predictions, CFM-ID's raw output (cfm_out/), args.yaml and logs.")
+@click.option("--out-name", default="preds.hdf5", show_default=True, help="Prediction file name inside --save-dir.")
+@click.option("--image", default=MODEL_REGISTRY["cfmid"]["version"], show_default=True,
+              help="CFM-ID Docker image; pin a tag for reproducible results.")
+@click.option("--num-workers", type=click.IntRange(min=1), default=lambda: os.cpu_count(),
+              show_default="CPU count", help="cfm-predict processes run in parallel.")
+@click.option("--prob-thresh", type=click.FloatRange(min=0, max=1), default=0.001, show_default=True,
+              help="CFM-ID's probability below which unlikely fragmentations are pruned.")
+@click.option("--overwrite/--no-overwrite", default=False, show_default=True,
+              help="Replace an existing prediction file.")
+def predict(**options):
+    """Predict [M+H]+ spectra with CFM-ID for every spec in a labels file.
+
+    CFM-ID runs once per unique (canonical SMILES, adduct). Each spec is stored three times, once
+    per Energy level (collision energy 10, 20 and 40 eV), whatever collision energies it lists.
+    """
+    out_path = options["save_dir"] / options["out_name"]
+    if out_path.exists() and not options["overwrite"]:
+        raise click.ClickException(f"{out_path} already exists; pass --overwrite to replace it.")
+
+    from ms_pred.cfmid.predict import CfmidError, check_docker
+    from ms_pred.cfmid.predict import predict as run_predict
+
+    try:
+        check_docker(options["image"])
+        run_predict({k: str(v) if isinstance(v, Path) else v for k, v in options.items()})
+    except CfmidError as e:
+        raise click.ClickException(str(e)) from e

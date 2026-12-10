@@ -15,7 +15,7 @@ def test_version_prints_package_and_model_versions():
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
     assert f"ms_pred {version('ms_pred')}" in lines
-    assert {"iceberg 2.1", "scarf 1.0", "marason 1.0", "glacier 1.0"} <= set(lines)
+    assert {"iceberg 2.1", "scarf 1.0", "marason 1.0", "glacier 1.0", "cfmid wishartlab/cfmid:latest"} <= set(lines)
 
 
 def test_python_dash_m_runs_the_same_command_group():

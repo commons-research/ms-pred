@@ -2044,74 +2044,41 @@ def parse_spectra_mgf(
         return parsed_spectra
 
 
-def parse_cfm_out(spectra_file: str, max_merge=False) -> Tuple[dict, pd.DataFrame]:
-    """parse_cfm_out.
+def parse_cfm_out(spectra_file) -> Tuple[dict, pd.DataFrame]:
+    """Parse one ``cfm-predict`` output file written with fragment annotations turned on.
 
-    Args:
-        out_file (str): out_file
-        max_merge (bool): If true, merge across energies
+    The file holds ``#key=value`` metadata, then one block per Energy level (``energy0``,
+    ``energy1``, ``energy2``) of ``mass intensity id [id ...] (amount [amount ...])`` peak lines,
+    then a blank line and ``id mass smiles`` fragment lines.
 
     Returns:
-        dict, pd.DataFrame:
+        The metadata dict, and one row per peak with columns ``energy`` (the block name), ``mass``,
+        ``inten`` (CFM-ID's relative intensity) and ``frag_smiles``, the SMILES of the peak's first
+        (most explaining) annotated fragment.
     """
-    lines = [i.strip() for i in open(spectra_file, "r").readlines()]
-    specs, keys = "\n".join(lines).split("\n\n")
-
-    # Step 1: Process keys
-    key_dict = {}
-    for row in keys.split("\n"):
-        row = row.strip()
-        num, mass, smi = row.split()
-        key_dict[num] = dict(mass=mass, smi=smi)
-
-    lines = specs.split("\n")
-    my_iterator = groupby(lines, lambda line: line.startswith("#"))
-    meta_groups, spec_groups = [(i[0], list(i[1])) for i in my_iterator]
-
-    # Step 2: extract meta
-    meta_data = {}
-    for i in meta_groups[1]:
-        if "=" not in i:
-            continue
-        key, val = i.split("=", 1)
-        meta_data[key[1:]] = val
-
-    # Step 3: extract specs
-    new_iter = groupby(spec_groups[1], lambda x: x.startswith("energy"))
-    all_specs = {list(i)[0]: list(next(new_iter)[1]) for _, i in new_iter}
-
-    # Combine all
-    full_spec = []
-    for spec_key, spec_vals in all_specs.items():
-        key_to_amt = {}
-        for spec_val in spec_vals:
-            spec_val = spec_val.replace(")", "")
-            mass, inten, rest = spec_val.split(" ", 2)
-            num, amts = rest.split(" (")
-            num_to_amt = dict(zip(num.split(), map(float, amts.split())))
-            key_to_amt.update(num_to_amt)
-
-        # Spec format is going to be
-        for k, amt in key_to_amt.items():
-            k_info = key_dict.get(k)
-            mass = k_info["mass"]
-            smi = k_info["smi"]
-            chem_form = chem_utils.form_from_smi(smi)
-            new_info = dict(
-                smi=smi, mass=mass, form=chem_form, inten=amt, energy=spec_key
-            )
-            full_spec.append(new_info)
-    full_spec = pd.DataFrame(full_spec)
-    if max_merge:
-        full_spec = full_spec.groupby("smi").max().reset_index()
-
-    # Safe sub h
-    sub_h = lambda x: chem_utils.formula_difference(x, "H") if "H" in x else x
-    less_h = [sub_h(i) for i in full_spec["form"].values]
-    full_spec["form_no_h"] = less_h
-    full_spec["formula_mass"] = [chem_utils.formula_mass(i) for i in full_spec["form"].values]
-    full_spec["ionization"] = "[M+H]+"
-    return meta_data, full_spec
+    meta, peaks, frag_smiles = {}, [], {}
+    energy, in_fragments = None, False
+    with open(spectra_file) as fp:
+        for line in fp:
+            line = line.strip()
+            if not line:
+                in_fragments = energy is not None
+            elif line.startswith("#"):
+                key, sep, val = line[1:].partition("=")
+                if sep:
+                    meta[key] = val
+            elif in_fragments:
+                frag_id, _, smiles = line.split()
+                frag_smiles[frag_id] = smiles
+            elif line.startswith("energy"):
+                energy = line
+            else:
+                mass, inten, first_frag_id = line.split(" (", 1)[0].split()[:3]
+                peaks.append((energy, float(mass), float(inten), first_frag_id))
+    return meta, pd.DataFrame(
+        [(e, mass, inten, frag_smiles[frag_id]) for e, mass, inten, frag_id in peaks],
+        columns=["energy", "mass", "inten", "frag_smiles"],
+    )
 
 
 def merge_specs(specs_list, precision=4, merge_method='sum'):

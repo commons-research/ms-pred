@@ -2,6 +2,7 @@
 import click
 
 from ms_pred import __version__
+from ms_pred.cfmid.cli import cfmid
 from ms_pred.glacier.cli import glacier
 from ms_pred.model_registry import MODEL_REGISTRY
 
@@ -20,3 +21,4 @@ def version():
 
 
 main.add_command(glacier)
+main.add_command(cfmid)

@@ -12,4 +12,6 @@ MODEL_REGISTRY = {
     "scarf": {"version": "1.0", "reference": "arXiv:2303.06470"},
     "marason": {"version": "1.0", "reference": "arXiv:2502.17874"},
     "glacier": {"version": "1.0", "reference": "arXiv:2606.29161"},
+    # Third-party, run in Docker: the version is the default image tag (``ms-pred cfmid predict --image``).
+    "cfmid": {"version": "wishartlab/cfmid:latest", "reference": "doi:10.1021/acs.analchem.1c01465"},
 }
