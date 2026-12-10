@@ -171,3 +171,55 @@ def test_evaluation_with_no_scored_pair_still_reports_the_counts(spec_pred_eval,
     assert result["num_unmatched"] == 1
     assert result["num_unscored"] == 1
     assert result["individuals"] == []
+
+
+def test_nearest_breaks_ties_toward_the_lower_predicted_collision_energy(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [15, 30]},
+        true_specs=[("mol", 15), ("mol", 30)],
+        preds=[("mol", 10), ("mol", 20), ("mol", 40)],
+        ce_match="nearest",
+    )
+
+    assert result["ce_match"] == "nearest"
+    rows = sorted(result["individuals"], key=lambda row: row["name"])
+    assert [(row["name"], row["energy_level"], row["collision_bin"]) for row in rows] == [
+        ("mol_collision 15", 10.0, "10 - 20"),
+        ("mol_collision 30", 20.0, "20 - 30"),
+    ]
+    assert result["num_unmatched"] == 1
+    assert result["num_unscored"] == 0
+
+
+def test_nearest_reuses_one_prediction_for_several_labeled_collision_energies(
+    spec_pred_eval, in_tmp
+):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [18, 22]},
+        true_specs=[("mol", 18), ("mol", 22)],
+        preds=[("mol", 20), ("mol", 60), ("mol", 80)],
+        ce_match="nearest",
+    )
+
+    rows = sorted(result["individuals"], key=lambda row: row["name"])
+    assert [(row["name"], row["energy_level"]) for row in rows] == [
+        ("mol_collision 18", 20.0),
+        ("mol_collision 22", 20.0),
+    ]
+    assert result["num_unmatched"] == 2
+    assert result["num_unscored"] == 0
+
+
+def test_nearest_leaves_a_nan_labeled_collision_energy_unscored(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20, float("nan")]},
+        true_specs=[("mol", 20)],
+        preds=[("mol", 20)],
+        ce_match="nearest",
+    )
+
+    assert result["num_unscored"] == 1
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]

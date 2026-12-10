@@ -74,7 +74,10 @@ def get_args(argv=None):
         default="exact",
         help="CE matching: how each labeled collision energy of a spectrum (from the labels "
         "file's collision_energies column) is paired with a prediction of that spectrum. "
-        "exact: the prediction at the same collision energy, in whole eV.",
+        "exact: the prediction at the same collision energy, in whole eV. "
+        "nearest: the prediction at the closest collision energy (ties go to the lower one); "
+        "assumes labeled and predicted collision energies are both in eV, no NCE conversion "
+        "is done (see #20).",
     )
     return parser.parse_args(argv)
 
@@ -97,7 +100,29 @@ def _match_exact(labeled_ces, predicted_ces):
             yield labeled_ce, by_ev.get(key)
 
 
-CE_MATCHERS = {"exact": _match_exact}
+def _match_nearest(labeled_ces, predicted_ces):
+    """Pair each labeled collision energy with the index of the prediction closest to it, in eV.
+
+    Ties go to the lower predicted collision energy; one prediction may serve several labeled
+    collision energies. A ``nan`` labeled collision energy is yielded unpaired. Labeled collision
+    energies equal in whole eV name the same true spectrum, so only the first is yielded.
+    """
+    seen = set()
+    for labeled_ce in labeled_ces:
+        key = f"{labeled_ce:.0f}"
+        if key in seen:
+            continue
+        seen.add(key)
+        if np.isnan(labeled_ce):
+            yield labeled_ce, None
+            continue
+        yield labeled_ce, min(
+            range(len(predicted_ces)),
+            key=lambda i: (abs(predicted_ces[i] - labeled_ce), predicted_ces[i]),
+        )
+
+
+CE_MATCHERS = {"exact": _match_exact, "nearest": _match_nearest}
 
 
 def process_spec_file(spec_name, num_bins: int, upper_limit: int, spec_dir: Path):
