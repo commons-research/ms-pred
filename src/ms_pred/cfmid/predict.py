@@ -23,7 +23,10 @@ from rdkit import Chem
 import ms_pred.common as common
 
 ENERGY_LEVELS = {"energy0": 10.0, "energy1": 20.0, "energy2": 40.0}  # CFM-ID block -> collision energy (eV)
-PARAM_DIRS = {adduct: f"/trained_models_cfmid4.0/{adduct}" for adduct in ("[M+H]+", "[M-H]-")}  # CFM-ID models in the image
+PARAM_DIRS = {  # adduct -> CFM-ID model inside the image
+    "[M+H]+": "/trained_models_cfmid4.0/[M+H]+",
+    "[M-H]-": "/trained_models_cfmid4.0/[M-H]-",
+}
 _CONTAINER_OUT = "/cfm_out"
 
 
@@ -61,7 +64,7 @@ def group_labels(labels: pd.DataFrame, skip_unsupported: bool) -> list[MoleculeG
     if ``skip_unsupported``.
     """
     supported = labels["ionization"].isin(PARAM_DIRS)
-    unsupported = labels.loc[~supported, "ionization"].value_counts()
+    unsupported = labels.loc[~supported, "ionization"].value_counts(dropna=False)  # an empty cell is unsupported too
     if len(unsupported):
         counts = ", ".join(f"{adduct} ({n} rows)" for adduct, n in unsupported.items())
         if not skip_unsupported:
