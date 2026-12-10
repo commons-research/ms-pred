@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 import json
+import logging
 import argparse
 import yaml
 import pickle
@@ -71,9 +72,15 @@ def get_args():
 
 
 def process_spec_file(spec_name, num_bins: int, upper_limit: int, spec_dir: Path):
-    """process_spec_file."""
+    """process_spec_file.
+
+    Returns None when ``spec_dir`` holds no annotated spectrum named ``spec_name``.
+    """
     spec_h5 = common.HDF5Dataset(spec_dir)
-    loaded_json = json.loads(spec_h5.read_str(f"{spec_name}.json"))
+    json_name = f"{spec_name}.json"
+    if json_name not in spec_h5:
+        return None
+    loaded_json = json.loads(spec_h5.read_str(json_name))
 
     if loaded_json.get("output_tbl") is None:
         return None
@@ -143,6 +150,7 @@ def main(args):
     outfile = args.outfile
     if outfile is None:
         outfile = binned_pred_file.parent / "pred_eval.yaml"
+    outfile = Path(outfile)
     outfile_grouped_template = str(outfile.parent / "pred_eval_grouped_{}.tsv")
 
     pred_specs = common.PredSpecDB(h5_path=binned_pred_file, mode='r')
@@ -193,10 +201,12 @@ def main(args):
     )
     running_lists = defaultdict(lambda: [])
     output_entries = []
+    num_unmatched = 0
     for pred_ar, pred_smi, pred_spec, collision_energy, ion_type, true_spec in zip(
         pred_spec_ars, pred_smiles, pred_spec_names, collision_energies, ion_types, true_specs
     ):
         if true_spec is None:
+            num_unmatched += 1
             continue
 
         # Don't norm spec
@@ -295,9 +305,16 @@ def main(args):
         running_lists["len_targ"].append(len(true_bins))
         running_lists["len_pred"].append(len(pos_bins))
 
+    if num_unmatched:
+        logging.warning(
+            "%d of %d predictions have no true spectrum in %s and were not scored",
+            num_unmatched, len(pred_spec_names), data_folder,
+        )
+
     final_output = {
         "dataset": dataset,
         "data_folder": str(data_folder),
+        "num_unmatched": num_unmatched,
         "individuals": sorted(output_entries, key=lambda x: x["cos_sim"]),
     }
 
