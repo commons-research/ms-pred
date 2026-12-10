@@ -32,7 +32,8 @@ _CONTAINER_OUT = "/cfm_out"
 
 
 class CfmidError(Exception):
-    """CFM-ID cannot run: Docker or the image is unavailable, or the labels hold adducts CFM-ID can't predict."""
+    """CFM-ID cannot run (Docker or the image is unavailable, or the labels hold adducts CFM-ID can't
+    predict), or it gave no usable output for any molecule."""
 
 
 @dataclass(frozen=True)
@@ -140,7 +141,7 @@ def run_cfmid(groups: list[MoleculeGroup], cfm_out: Path, image: str, num_worker
 
 
 def _read_levels(cfm_file: Path) -> dict[str, pd.DataFrame]:
-    """Each Energy level's peaks in ``cfm_file``; raise :class:`_BadOutput` unless all three have peaks."""
+    """Each Energy level's peaks in ``cfm_file``; raise :class:`_BadOutput` unless all three have intensity."""
     if not cfm_file.exists():
         raise _BadOutput("no CFM-ID output")
     try:
@@ -150,9 +151,9 @@ def _read_levels(cfm_file: Path) -> dict[str, pd.DataFrame]:
     if peaks.empty:
         raise _BadOutput("no spectra in CFM-ID output")
     levels = {energy: peaks[peaks["energy"] == energy] for energy in ENERGY_LEVELS}
-    missing = [energy for energy, level in levels.items() if level.empty]
-    if missing:
-        raise _BadOutput(f"no peaks at {', '.join(missing)} in CFM-ID output")
+    empty = [f"{ENERGY_LEVELS[energy]:g} eV" for energy, level in levels.items() if not (level["inten"] > 0).any()]
+    if empty:
+        raise _BadOutput(f"no peaks at {', '.join(empty)} in CFM-ID output")
     return levels
 
 
@@ -216,7 +217,7 @@ def predict(options: dict) -> None:
     failed_path = save_dir / "failed.tsv"
     failures = write_predictions(save_dir / options["out_name"], failed_path, groups, cfm_out)
     if failures and len(failures) == len(groups):
-        raise CfmidError(f"CFM-ID failed on all {len(groups)} molecules; see {failed_path} and the log.")
+        raise CfmidError(f"CFM-ID failed on all {len(groups)} molecules; see {failed_path} for why.")
     logging.info("CFM-ID predict finished in %.1f s", time.perf_counter() - start)
     if failures:
         logging.warning("CFM-ID failed on %d of %d molecules; their specs are not predicted. See %s.",

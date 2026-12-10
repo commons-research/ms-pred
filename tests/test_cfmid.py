@@ -76,6 +76,25 @@ def test_molecules_with_missing_or_broken_cfmid_output_are_recorded_in_failed_ts
         db.close()
 
 
+def _zero_low_intensities(lines):
+    return [" ".join([line.split()[0], "0.00", *line.split()[2:]]) if 8 <= i <= 9 else line
+            for i, line in enumerate(lines)]
+
+
+@pytest.mark.parametrize("edit, reason", [
+    (lambda lines: lines[:14] + lines[26:], "no peaks at 40 eV in CFM-ID output"),  # energy2 block dropped
+    (_zero_low_intensities, "no peaks at 10 eV in CFM-ID output"),  # would store NaN intensities
+])
+def test_an_energy_level_without_intensity_is_recorded_as_failed(tmp_path, edit, reason):
+    lines = (FIXTURES / "aspirin.log").read_text().splitlines()
+    (tmp_path / "aspirin.log").write_text("\n".join(edit(lines)) + "\n")
+    group = MoleculeGroup(mol_id="aspirin", smiles=ASPIRIN, adduct="[M+H]+", specs=("a",))
+
+    failures = write_predictions(tmp_path / "preds.hdf5", tmp_path / "failed.tsv", [group], tmp_path)
+
+    assert [f.reason for f in failures] == [reason]
+
+
 def cfmid_predict(labels, save_dir, *args, env=None):
     return CliRunner().invoke(main, ["cfmid", "predict", "--labels", str(labels), "--save-dir", str(save_dir), *args],
                               env=env)
