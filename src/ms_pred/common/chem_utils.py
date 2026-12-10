@@ -1,5 +1,7 @@
 """chem_utils.py"""
 
+import ast
+import math
 import re
 from pathlib import Path
 
@@ -782,6 +784,39 @@ def collision_energy_to_float(colli_eng):
         return float(colli_eng.split()[0])
     else:
         return float(colli_eng)
+
+
+def parse_label_collision_energies(value) -> list[float]:
+    """Parse a labels.tsv collision_energies cell into collision values.
+
+    An empty or unknown cell, or an unknown item, gives ``nan``.
+    """
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return [float("nan")]
+    if isinstance(value, str):
+        text = value.strip()
+        if text == "" or text.lower() in {"nan", "none", "null"}:
+            return [float("nan")]
+        try:
+            value = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            value = [text]
+    if not isinstance(value, (list, tuple, np.ndarray)):
+        value = [value]
+
+    out = []
+    for item in value:
+        if item is None or (isinstance(item, float) and math.isnan(item)):
+            out.append(float("nan"))
+            continue
+        if isinstance(item, str):
+            item = item.strip()
+            if item == "" or item.lower() in {"nan", "none", "null"}:
+                out.append(float("nan"))
+                continue
+            item = item.split()[0]
+        out.append(float(item))
+    return out or [float("nan")]
 
 
 def sanitize(mol_list: List[Chem.Mol], mol_type='mol', return_indices=False, canonicalize=True) -> List[Chem.Mol]:

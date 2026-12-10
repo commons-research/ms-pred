@@ -3,7 +3,6 @@
 Use to compare binned predictions to ground truth spec values
 
 """
-import ast
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -80,32 +79,22 @@ def get_args(argv=None):
     return parser.parse_args(argv)
 
 
-def _parse_collision_energies(raw) -> list:
-    """Labeled collision energies of one labels row, as floats, parsed as in data prep.
-
-    Collision energies equal in whole eV name the same true spectrum, so only the first is kept.
-    """
-    try:
-        ces = ast.literal_eval(raw) if isinstance(raw, str) else []
-    except (SyntaxError, ValueError):
-        ces = []
-    unique = {}
-    for ce in ces or []:
-        ce = common.collision_energy_to_float(ce)
-        unique.setdefault(f"{ce:.0f}", ce)
-    return list(unique.values())
-
-
 def _match_exact(labeled_ces, predicted_ces):
     """Pair each labeled collision energy with the index of the prediction at it, in whole eV.
 
     Yields (labeled CE, prediction index or None when no prediction is at that collision energy).
+    Labeled collision energies equal in whole eV name the same true spectrum, so only the first
+    is yielded.
     """
     by_ev = {}
     for i, ce in enumerate(predicted_ces):
         by_ev.setdefault(f"{ce:.0f}", i)
+    seen = set()
     for labeled_ce in labeled_ces:
-        yield labeled_ce, by_ev.get(f"{labeled_ce:.0f}")
+        key = f"{labeled_ce:.0f}"
+        if key not in seen:
+            seen.add(key)
+            yield labeled_ce, by_ev.get(key)
 
 
 CE_MATCHERS = {"exact": _match_exact}
@@ -187,7 +176,7 @@ def main(args):
     data_df = pd.read_csv(data_label, sep='\t')
     name_to_ion = dict(data_df[["spec", "ionization"]].values)
     name_to_labeled_ces = {
-        spec: _parse_collision_energies(raw)
+        spec: common.parse_label_collision_energies(raw)
         for spec, raw in data_df[["spec", "collision_energies"]].values
     }
 
@@ -266,7 +255,7 @@ def main(args):
             num_unscored += 1
             continue
         used_preds.add((spec, pred_idx))
-        energy_level, pred_ar, pred_smi = spec_to_preds[spec][pred_idx]
+        predicted_ce, pred_ar, pred_smi = spec_to_preds[spec][pred_idx]
         ion_type = name_to_ion[spec]
         ## Norm pred spec by max
         # if np.max(pred_ar) > 0:
@@ -336,7 +325,7 @@ def main(args):
         # Load true spec
         output_entry = {
             "name": true_spec_name,
-            "energy_level": energy_level,
+            "energy_level": predicted_ce,
             "inchi": ikey,
             "cos_sim": float(cos_sim),
             "cos_sim_zero_pep": float(cos_sim_zero_pep),

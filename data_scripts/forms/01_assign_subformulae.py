@@ -7,7 +7,6 @@ and save to JSON files.
 
 from pathlib import Path
 import argparse
-import ast
 from functools import partial
 import math
 import numpy as np
@@ -100,36 +99,6 @@ def get_args():
         help="Number of parallel workers",
     )
     return parser.parse_args()
-
-
-def parse_label_collision_energies(value) -> list[float]:
-    """Parse a labels.tsv collision_energies cell into collision values."""
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return [float("nan")]
-    if isinstance(value, str):
-        text = value.strip()
-        if text == "" or text.lower() in {"nan", "none", "null"}:
-            return [float("nan")]
-        try:
-            value = ast.literal_eval(text)
-        except (ValueError, SyntaxError):
-            value = [text]
-    if not isinstance(value, (list, tuple, np.ndarray)):
-        value = [value]
-
-    out = []
-    for item in value:
-        if item is None or (isinstance(item, float) and math.isnan(item)):
-            out.append(float("nan"))
-            continue
-        if isinstance(item, str):
-            item = item.strip()
-            if item == "" or item.lower() in {"nan", "none", "null"}:
-                out.append(float("nan"))
-                continue
-            item = item.split()[0]
-        out.append(float(item))
-    return out or [float("nan")]
 
 
 def format_collision_energy(collision_energy: float) -> str:
@@ -428,7 +397,7 @@ def main():
                     find_matching_raw_spec(input_specs_dict[spec_name], colli_eng, fallback_index),
                 )
                 for fallback_index, colli_eng in enumerate(
-                    parse_label_collision_energies(row.get("collision_energies"))
+                    common.parse_label_collision_energies(row.get("collision_energies"))
                 )
             ]
         else:
