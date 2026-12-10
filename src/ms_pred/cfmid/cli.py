@@ -32,16 +32,17 @@ def cfmid():
 @click.option("--prob-thresh", type=click.FloatRange(min=0, max=1), default=0.001, show_default=True,
               help="CFM-ID's probability below which unlikely fragmentations are pruned.")
 @click.option("--overwrite/--no-overwrite", default=False, show_default=True,
-              help="Replace an existing prediction file.")
+              help="Replace an existing prediction file and CFM-ID raw output (cfm_out/).")
 def predict(**options):
     """Predict [M+H]+ spectra with CFM-ID for every spec in a labels file.
 
     CFM-ID runs once per unique (canonical SMILES, adduct). Each spec is stored three times, once
     per Energy level (collision energy 10, 20 and 40 eV), whatever collision energies it lists.
     """
-    out_path = options["save_dir"] / options["out_name"]
-    if out_path.exists() and not options["overwrite"]:
-        raise click.ClickException(f"{out_path} already exists; pass --overwrite to replace it.")
+    if not options["overwrite"]:
+        for existing in (options["save_dir"] / options["out_name"], options["save_dir"] / "cfm_out"):
+            if existing.exists():
+                raise click.ClickException(f"{existing} already exists; pass --overwrite to replace it.")
 
     from ms_pred.cfmid.predict import CfmidError, check_docker
     from ms_pred.cfmid.predict import predict as run_predict

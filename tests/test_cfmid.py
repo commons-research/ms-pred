@@ -120,6 +120,10 @@ def test_cfmid_predict_end_to_end(tmp_path):
     again = cfmid_predict(labels, save_dir)
     assert again.exit_code != 0
     assert "--overwrite" in again.output
+    beside = cfmid_predict(labels, save_dir, "--out-name", "other.hdf5")  # would replace cfm_out/
+    assert beside.exit_code != 0
+    assert "cfm_out already exists" in beside.output
+    assert len(list((save_dir / "cfm_out").glob("*.log"))) == 3
 
 
 @pytest.mark.integration
