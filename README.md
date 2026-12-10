@@ -526,7 +526,7 @@ Hyperopt GrAFF-MS:  `run_scripts/graff_ms/hyperopt_01_graff_ms.sh`
 
 ### CFM-ID
 
-CFM-ID 4.0 is a fragmentation-based MS/MS predictor, used here as a baseline. It is run, never trained, through its Docker image; no torch, dgl or GPU is needed. Your user must be able to run `docker` without `sudo` (e.g. be in the `docker` group).
+CFM-ID 4.0 is a fragmentation-based MS/MS predictor, used here as a baseline. It is run, never trained, through its Docker image, so it needs no dgl or GPU: any install extra works (e.g. `uv sync --extra cpu`). Your user must be able to run `docker` without `sudo` (e.g. be in the `docker` group).
 
 Pull the image:
 
@@ -543,7 +543,7 @@ ms-pred cfmid predict --labels data/spec_datasets/nist20/labels.tsv --save-dir r
 
 - *Adducts*: `[M+H]+` and `[M-H]-` rows are predicted with CFM-ID's model for that adduct. Any other adduct fails the command, listing each with its row count; `--skip-unsupported` drops those rows with a warning instead.
 - *Subset*: CFM-ID takes seconds to minutes per molecule, so predict only the fold you evaluate with `--subset test_only` (or `train_only`) plus `--dataset` and `--split`. The default `--subset none` predicts the whole labels file.
-- *Outputs* in `--save-dir`: `preds.hdf5` (`--out-name`), a `PredSpecDB` like `ms-pred glacier predict`'s; `cfm_out/`, CFM-ID's raw output; `failed.tsv`, molecules CFM-ID gave no usable output for; and `args.yaml`, the resolved options. CFM-ID runs once per unique (canonical SMILES, adduct). Every spec gets three entries, one per Energy level (10, 20 and 40 eV), whatever collision energies the labels file lists, with intensities normalized to max 1 and one fragment SMILES per peak.
+- *Outputs* in `--save-dir`: `preds.hdf5` (`--out-name`), a `PredSpecDB` like `ms-pred glacier predict`'s; `cfm_out/`, CFM-ID's raw output; `failed.tsv`, molecules CFM-ID gave no usable output for; `args.yaml`, the resolved options; and `cfmid_predict.log`, with progress and total wall time. CFM-ID runs once per unique (canonical SMILES, adduct). Every spec gets three entries, one per Energy level (10, 20 and 40 eV), whatever collision energies the labels file lists, with intensities normalized to max 1 and one fragment SMILES per peak.
 
 Pin `--image` to a tag for reproducible results. Run `ms-pred cfmid predict --help` for all options.
 
@@ -566,13 +566,14 @@ for name, _remark, spec in src.get_all_specs():
 dst.close()
 ```
 
-then score them:
+then score them against the true spectra in `subformulae/no_subform.hdf5`:
 
 ```sh
-python analysis/spec_pred_eval.py --dataset nist20 --binned-pred-file results/cfmid_nist20/binned_preds.hdf5 --ce-match nearest
+python analysis/spec_pred_eval.py --dataset nist20 --formula-dir-name no_subform.hdf5 \
+    --binned-pred-file results/cfmid_nist20/binned_preds.hdf5 --ce-match nearest
 ```
 
-> CFM-ID's Energy levels (10, 20 and 40 eV) don't line up with the labeled collision energies of NIST20, CASMI or MassSpecGym spectra. The default `--ce-match exact` therefore scores almost nothing (see `num_unmatched` and `num_unscored` in the output YAML); CFM-ID can't be scored directly, only through CE matching ([#12](https://github.com/commons-research/ms-pred/issues/12)). `--ce-match nearest` pairs each labeled collision energy with the closest Energy level. Previously published CFM-ID numbers used a rank mapping instead (the low, middle and high labeled collision energies of each spectrum paired with the three Energy levels in order); `--ce-match rank` reproduces it ([#23](https://github.com/commons-research/ms-pred/issues/23)).
+> CFM-ID's Energy levels (10, 20 and 40 eV) don't line up with the labeled collision energies of NIST20, CASMI or MassSpecGym spectra. The default `--ce-match exact` therefore scores almost nothing (see `num_unmatched` and `num_unscored` in the output YAML); CFM-ID can't be scored directly, only through CE matching ([#12](https://github.com/commons-research/ms-pred/issues/12)). `--ce-match nearest` pairs each labeled collision energy with the closest Energy level. Previously published CFM-ID numbers used a rank mapping instead (the low, middle and high labeled collision energies of each spectrum paired with the three Energy levels in order), which `--ce-match rank` applies ([#23](https://github.com/commons-research/ms-pred/issues/23)). The old pipeline also merged CFM-ID's peaks per formula and scored with `--max-peaks 100 --min-inten 0`, so its numbers can still differ.
 
 ### MetFrag
 
