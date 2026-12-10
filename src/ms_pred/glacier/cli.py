@@ -12,6 +12,7 @@ import click
 from ms_pred.config_cli import (config_options, fixed_options, read_config_yaml, reject_fixed, resolve_configs,
                                 stack_options, write_config_yaml)
 from ms_pred.glacier.config import GlacierFinetuneConfig, GlacierModelConfig, GlacierTrainConfig
+from ms_pred.labels_subset import check_subset_options, subset_options
 
 _EXISTING_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
@@ -146,10 +147,7 @@ def _refuse_untrained_conditions():
               default=lambda: Path("results") / f"{datetime.now().astimezone():%Y_%m_%d}_glacier_predict",
               show_default="results/<date>_glacier_predict", help="Directory for predictions, args.yaml and logs.")
 @click.option("--out-name", default="preds.hdf5", show_default=True, help="Prediction file name inside --save-dir.")
-@click.option("--subset", type=click.Choice(["none", "train_only", "test_only"]), default="none", show_default=True,
-              help="Keep only labels rows in this fold of --split.")
-@click.option("--dataset", default=None, help="Dataset under data/spec_datasets holding the split; needed for --subset.")
-@click.option("--split", default=None, help="Split name in <dataset>/splits, without .tsv; needed for --subset.")
+@subset_options
 @click.option("--num-cpu-workers", type=click.IntRange(min=0), default=32, show_default=True,
               help="DataLoader worker processes used for featurization (per GPU shard).")
 @_inference_options
@@ -165,8 +163,7 @@ def predict(**options):
 
     Refuses adducts and instruments the checkpoint was not trained on.
     """
-    if options["subset"] != "none" and (options["dataset"] is None or options["split"] is None):
-        raise click.UsageError("--subset needs --dataset and --split.")
+    check_subset_options(options["subset"], options["dataset"], options["split"])
 
     from ms_pred.glacier.predict import predict as run_predict
 

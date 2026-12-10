@@ -46,6 +46,7 @@ from rdkit import Chem
 from rdkit import rdBase
 from rdkit import RDLogger
 from ms_pred.common import chem_utils
+from ms_pred.labels_subset import select_subset
 
 # ms_pred.glacier.model / dataset pull in the heavy stack (pytorch_lightning,
 # LinSATNet, pygmtools). They are imported lazily (see _lazy_imports) so the
@@ -443,14 +444,7 @@ def predict(kwargs):
         df = df[:1000]
         kwargs = {**kwargs, "num_cpu_workers": 0}
 
-    if kwargs["subset"] != "none":
-        split_file = Path("data/spec_datasets") / kwargs["dataset"] / "splits" / f"{kwargs['split']}.tsv"
-        splits = pd.read_csv(split_file, sep="\t")
-        folds = set(splits.keys())
-        folds.remove("spec")
-        fold_name = list(folds)[0]
-        fold = {"train_only": "train", "test_only": "test"}[kwargs["subset"]]
-        df = df[df["spec"].isin(splits[splits[fold_name] == fold]["spec"])]
+    df = select_subset(df, kwargs["subset"], kwargs["dataset"], kwargs["split"])
 
     checkpoint = kwargs["checkpoint"]
     logging.info("Loading GLACIER model from %s", checkpoint)

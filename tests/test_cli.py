@@ -99,3 +99,15 @@ def test_glacier_predict_rejects_a_missing_checkpoint(tmp_path):
                                        "--labels", str(tmp_path / "labels.tsv")])
     assert result.exit_code == 2
     assert "nope.ckpt" in result.output
+
+
+@pytest.mark.parametrize("given", [[], ["--dataset", "nist20"], ["--split", "split_1"]])
+def test_glacier_predict_subset_needs_dataset_and_split(tmp_path, given):
+    checkpoint = tmp_path / "model.ckpt"
+    checkpoint.touch()
+    labels = write_labels(tmp_path / "labels.tsv", "[M+H]+", "Orbitrap")
+    result = CliRunner().invoke(main, ["glacier", "predict", "--checkpoint", str(checkpoint), "--labels", str(labels),
+                                       "--save-dir", str(tmp_path / "out"), "--subset", "train_only", *given])
+    assert result.exit_code == 2
+    assert "--subset needs --dataset and --split." in result.output
+    assert not (tmp_path / "out").exists()
