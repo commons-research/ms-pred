@@ -75,10 +75,11 @@ def get_args(argv=None):
         help="CE matching: how each labeled collision energy of a spectrum (from the labels "
         "file's collision_energies column) is paired with a prediction of that spectrum. "
         "exact: the prediction at the same collision energy, in whole eV. "
-        "rank: reproduces the previously published CFM-ID baseline, quirks kept on purpose so "
-        "its numbers can be reproduced: the sorted labeled collision energies' lowest, element "
-        "at index len // 2 (upper median when the count is even) and highest are paired in order "
-        "with the predictions sorted by collision energy, so 1 labeled CE gets only the lowest "
+        "rank: reproduces the previously published CFM-ID baseline (see #23), quirks kept on "
+        "purpose so its numbers can be reproduced: the sorted labeled collision energies' lowest, "
+        "element at index len // 2 (upper median when the count is even) and highest, merged "
+        "when equal, are paired in order with the predictions sorted by collision energy, so 1 "
+        "labeled CE gets only the lowest "
         "prediction, 2 get the lowest and middle, and other labeled CEs go unscored. "
         "nearest: the prediction at the closest collision energy (ties go to the lower one); "
         "assumes labeled and predicted collision energies are both in eV, no NCE conversion "
@@ -143,12 +144,12 @@ def _match_rank(labeled_ces, predicted_ces):
     count of three or more the upper median is taken; labeled CEs not picked go unscored, as does
     a ``nan`` one.
     """
-    known = sorted(ce for ce in _distinct_labeled_ces(labeled_ces) if not np.isnan(ce))
-    picked = list(dict.fromkeys([known[0], known[len(known) // 2], known[-1]])) if known else []
+    known = sorted(ce for ce in labeled_ces if not np.isnan(ce))
+    picked = _distinct_labeled_ces([known[0], known[len(known) // 2], known[-1]]) if known else []
     by_rank = sorted(range(len(predicted_ces)), key=lambda i: predicted_ces[i])
-    pred_for = dict(zip(picked, by_rank))
+    pred_for = {_whole_ev(ce): i for ce, i in zip(picked, by_rank)}
     for labeled_ce in _distinct_labeled_ces(labeled_ces):
-        yield labeled_ce, pred_for.get(labeled_ce)
+        yield labeled_ce, pred_for.get(_whole_ev(labeled_ce))
 
 
 CE_MATCHERS = {"exact": _match_exact, "rank": _match_rank, "nearest": _match_nearest}
