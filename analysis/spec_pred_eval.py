@@ -82,37 +82,42 @@ def get_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _whole_ev(ce) -> str:
+    """A collision energy in whole eV, as it appears in a true spectrum's name."""
+    return f"{ce:.0f}"
+
+
+def _distinct_labeled_ces(labeled_ces):
+    """Labeled collision energies equal in whole eV name the same true spectrum; keep the first."""
+    seen = set()
+    for labeled_ce in labeled_ces:
+        key = _whole_ev(labeled_ce)
+        if key not in seen:
+            seen.add(key)
+            yield labeled_ce
+
+
 def _match_exact(labeled_ces, predicted_ces):
     """Pair each labeled collision energy with the index of the prediction at it, in whole eV.
 
-    Yields (labeled CE, prediction index or None when no prediction is at that collision energy).
-    Labeled collision energies equal in whole eV name the same true spectrum, so only the first
-    is yielded.
+    Yields (labeled CE, prediction index or None when no prediction is at that collision energy),
+    once per true spectrum.
     """
     by_ev = {}
     for i, ce in enumerate(predicted_ces):
-        by_ev.setdefault(f"{ce:.0f}", i)
-    seen = set()
-    for labeled_ce in labeled_ces:
-        key = f"{labeled_ce:.0f}"
-        if key not in seen:
-            seen.add(key)
-            yield labeled_ce, by_ev.get(key)
+        by_ev.setdefault(_whole_ev(ce), i)
+    for labeled_ce in _distinct_labeled_ces(labeled_ces):
+        yield labeled_ce, by_ev.get(_whole_ev(labeled_ce))
 
 
 def _match_nearest(labeled_ces, predicted_ces):
     """Pair each labeled collision energy with the index of the prediction closest to it, in eV.
 
-    Ties go to the lower predicted collision energy; one prediction may serve several labeled
-    collision energies. A ``nan`` labeled collision energy is yielded unpaired. Labeled collision
-    energies equal in whole eV name the same true spectrum, so only the first is yielded.
+    Yields (labeled CE, prediction index or None for a ``nan`` labeled CE), once per true
+    spectrum. Ties go to the lower predicted collision energy; one prediction may serve several
+    labeled collision energies.
     """
-    seen = set()
-    for labeled_ce in labeled_ces:
-        key = f"{labeled_ce:.0f}"
-        if key in seen:
-            continue
-        seen.add(key)
+    for labeled_ce in _distinct_labeled_ces(labeled_ces):
         if np.isnan(labeled_ce):
             yield labeled_ce, None
             continue
@@ -265,7 +270,7 @@ def main(args):
         # Absolute: pooled workers may outlive a change of working directory.
         spec_dir=data_folder.resolve(),
     )
-    true_spec_names = [f"{spec}_collision {labeled_ce:.0f}" for spec, labeled_ce, _ in pairs]
+    true_spec_names = [f"{spec}_collision {_whole_ev(labeled_ce)}" for spec, labeled_ce, _ in pairs]
     true_specs = (
         common.chunked_parallel(true_spec_names, read_spec, chunks=100, max_cpu=16)
         if true_spec_names else []
