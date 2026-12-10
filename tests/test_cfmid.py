@@ -67,6 +67,15 @@ def test_cfmid_predict_without_docker_is_a_clear_error(tmp_path):
     assert not (tmp_path / "out" / "preds.hdf5").exists()
 
 
+@pytest.mark.parametrize("given", [[], ["--dataset", "toy"], ["--split", "split_1"]])
+def test_cfmid_predict_subset_needs_dataset_and_split(tmp_path, given):
+    labels = write_labels(tmp_path / "labels.tsv", [("a", "CCO", "[M+H]+", "['20']")])
+    result = cfmid_predict(labels, tmp_path / "out", "--subset", "test_only", *given)
+    assert result.exit_code == 2
+    assert "--subset needs --dataset and --split." in result.output
+    assert not (tmp_path / "out").exists()
+
+
 def _image_available():
     if shutil.which("docker") is None:
         return False
@@ -124,6 +133,33 @@ def test_cfmid_predict_end_to_end(tmp_path):
     assert beside.exit_code != 0
     assert "cfm_out already exists" in beside.output
     assert len(list((save_dir / "cfm_out").glob("*.log"))) == 3
+
+
+@pytest.mark.integration
+@needs_cfmid_image
+def test_cfmid_predict_subset_test_only_predicts_only_the_test_fold(tmp_path, monkeypatch):
+    labels = write_labels(tmp_path / "labels.tsv", [
+        ("ethanol", "CCO", "[M+H]+", "['20']"),
+        ("aspirin", ASPIRIN, "[M+H]+", "['20']"),
+        ("methanol", "CO", "[M+H]+", "['20']"),
+    ])
+    splits = tmp_path / "data" / "spec_datasets" / "toy" / "splits"
+    splits.mkdir(parents=True)
+    pd.DataFrame({"spec": ["ethanol", "aspirin", "methanol"], "Fold_0": ["train", "test", "val"]}).to_csv(
+        splits / "split_1.tsv", sep="\t", index=False)
+    monkeypatch.chdir(tmp_path)
+    save_dir = tmp_path / "out"
+    result = cfmid_predict(labels, save_dir, "--subset", "test_only", "--dataset", "toy", "--split", "split_1")
+    assert result.exit_code == 0, result.output
+
+    db = PredSpecDB(save_dir / "preds.hdf5", mode="r")
+    try:
+        assert sorted(float(ce) for ce in db.get_entries("pred_aspirin")[0]) == [10.0, 20.0, 40.0]
+        assert db.get_entries("pred_ethanol") == ([], [])
+        assert db.get_entries("pred_methanol") == ([], [])
+    finally:
+        db.close()
+    assert len(list((save_dir / "cfm_out").glob("*.log"))) == 1
 
 
 @pytest.mark.integration

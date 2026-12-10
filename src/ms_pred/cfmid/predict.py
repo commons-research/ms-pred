@@ -21,6 +21,7 @@ import yaml
 from rdkit import Chem
 
 import ms_pred.common as common
+from ms_pred.labels_subset import select_subset
 
 ENERGY_LEVELS = {"energy0": 10.0, "energy1": 20.0, "energy2": 40.0}  # CFM-ID block -> collision energy (eV)
 PARAM_DIRS = {  # adduct -> CFM-ID model inside the image
@@ -169,7 +170,9 @@ def predict(options: dict) -> None:
     logging.info("\n%s", args_yaml)
     (save_dir / "args.yaml").write_text(args_yaml)
 
-    groups = group_labels(pd.read_csv(options["labels"], sep="\t"), options["skip_unsupported"])
+    labels = select_subset(pd.read_csv(options["labels"], sep="\t"), options["subset"], options["dataset"],
+                           options["split"])
+    groups = group_labels(labels, options["skip_unsupported"])
     logging.info("%d specs share %d (SMILES, adduct) groups", sum(len(g.specs) for g in groups), len(groups))
     cfm_out = save_dir / "cfm_out"
     shutil.rmtree(cfm_out, ignore_errors=True)  # stale outputs would be read as this run's

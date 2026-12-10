@@ -9,6 +9,7 @@ from pathlib import Path
 
 import click
 
+from ms_pred.labels_subset import check_subset_options, subset_options
 from ms_pred.model_registry import MODEL_REGISTRY
 
 
@@ -26,6 +27,7 @@ def cfmid():
               show_default="results/<date>_cfmid_predict",
               help="Directory for predictions, CFM-ID's raw output (cfm_out/), args.yaml and logs.")
 @click.option("--out-name", default="preds.hdf5", show_default=True, help="Prediction file name inside --save-dir.")
+@subset_options
 @click.option("--image", default=MODEL_REGISTRY["cfmid"]["version"], show_default=True,
               help="CFM-ID Docker image; pin a tag for reproducible results.")
 @click.option("--num-workers", type=click.IntRange(min=1), default=lambda: os.cpu_count(),
@@ -37,12 +39,13 @@ def cfmid():
 @click.option("--overwrite/--no-overwrite", default=False, show_default=True,
               help="Replace an existing prediction file and CFM-ID raw output (cfm_out/).")
 def predict(**options):
-    """Predict [M+H]+ and [M-H]- spectra with CFM-ID for every spec in a labels file.
+    """Predict [M+H]+ and [M-H]- spectra with CFM-ID for every spec in a labels file, or in one --subset fold.
 
     CFM-ID runs once per unique (canonical SMILES, adduct). Each spec is stored three times, once
     per Energy level (collision energy 10, 20 and 40 eV), whatever collision energies it lists.
     Each adduct uses CFM-ID's model for it; other adducts are an error unless --skip-unsupported.
     """
+    check_subset_options(options["subset"], options["dataset"], options["split"])
     if not options["overwrite"]:
         for existing in (options["save_dir"] / options["out_name"], options["save_dir"] / "cfm_out"):
             if existing.exists():
