@@ -223,3 +223,73 @@ def test_nearest_leaves_a_nan_labeled_collision_energy_unscored(spec_pred_eval, 
 
     assert result["num_unscored"] == 1
     assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def _rank(spec_pred_eval, root: Path, labeled_ces) -> dict:
+    """Rank-match predictions at CFM-ID's Energy levels against ``labeled_ces``, all on disk."""
+    return _evaluate(
+        spec_pred_eval, root,
+        labels={"mol": labeled_ces},
+        true_specs=[("mol", ce) for ce in labeled_ces if not np.isnan(ce)],
+        preds=[("mol", 10), ("mol", 20), ("mol", 40)],
+        ce_match="rank",
+    )
+
+
+def _rows(result) -> list:
+    return sorted((row["name"], row["energy_level"]) for row in result["individuals"])
+
+
+def test_rank_scores_one_labeled_collision_energy_against_the_lowest_prediction(
+    spec_pred_eval, in_tmp
+):
+    result = _rank(spec_pred_eval, in_tmp, [35])
+
+    assert result["ce_match"] == "rank"
+    assert _rows(result) == [("mol_collision 35", 10.0)]
+    assert result["num_unmatched"] == 2
+    assert result["num_unscored"] == 0
+
+
+def test_rank_leaves_the_highest_prediction_unused_for_two_labeled_collision_energies(
+    spec_pred_eval, in_tmp
+):
+    result = _rank(spec_pred_eval, in_tmp, [35, 15])
+
+    assert _rows(result) == [("mol_collision 15", 10.0), ("mol_collision 35", 20.0)]
+    assert result["num_unmatched"] == 1
+    assert result["num_unscored"] == 0
+
+
+def test_rank_pairs_three_labeled_collision_energies_with_the_three_predictions_in_order(
+    spec_pred_eval, in_tmp
+):
+    result = _rank(spec_pred_eval, in_tmp, [50, 5, 30])
+
+    assert _rows(result) == [
+        ("mol_collision 30", 20.0),
+        ("mol_collision 5", 10.0),
+        ("mol_collision 50", 40.0),
+    ]
+    assert result["num_unmatched"] == 0
+    assert result["num_unscored"] == 0
+
+
+def test_rank_takes_the_upper_median_of_four_labeled_collision_energies(spec_pred_eval, in_tmp):
+    result = _rank(spec_pred_eval, in_tmp, [15, 25, 35, 45])
+
+    assert _rows(result) == [
+        ("mol_collision 15", 10.0),
+        ("mol_collision 35", 20.0),
+        ("mol_collision 45", 40.0),
+    ]
+    assert result["num_unmatched"] == 0
+    assert result["num_unscored"] == 1
+
+
+def test_rank_leaves_a_nan_labeled_collision_energy_unscored(spec_pred_eval, in_tmp):
+    result = _rank(spec_pred_eval, in_tmp, [float("nan"), 35])
+
+    assert _rows(result) == [("mol_collision 35", 10.0)]
+    assert result["num_unmatched"] == 2
+    assert result["num_unscored"] == 1
