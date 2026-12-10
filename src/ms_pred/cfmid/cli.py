@@ -19,7 +19,8 @@ def cfmid():
 
 @cfmid.command()
 @click.option("--labels", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
-              help="Labels TSV with spec, smiles and ionization columns; collision energies are ignored.")
+              help="Labels TSV with spec, smiles and ionization columns; collision energies are ignored. "
+                   "Only [M+H]+ and [M-H]- rows can be predicted.")
 @click.option("--save-dir", type=click.Path(file_okay=False, path_type=Path),
               default=lambda: Path("results") / f"{datetime.now().astimezone():%Y_%m_%d}_cfmid_predict",
               show_default="results/<date>_cfmid_predict",
@@ -31,13 +32,16 @@ def cfmid():
               show_default="CPU count", help="cfm-predict processes run in parallel.")
 @click.option("--prob-thresh", type=click.FloatRange(min=0, max=1), default=0.001, show_default=True,
               help="CFM-ID's probability below which unlikely fragmentations are pruned.")
+@click.option("--skip-unsupported/--no-skip-unsupported", default=False, show_default=True,
+              help="Drop rows whose adduct CFM-ID cannot predict, with a warning, instead of failing.")
 @click.option("--overwrite/--no-overwrite", default=False, show_default=True,
               help="Replace an existing prediction file and CFM-ID raw output (cfm_out/).")
 def predict(**options):
-    """Predict [M+H]+ spectra with CFM-ID for every spec in a labels file.
+    """Predict [M+H]+ and [M-H]- spectra with CFM-ID for every spec in a labels file.
 
     CFM-ID runs once per unique (canonical SMILES, adduct). Each spec is stored three times, once
     per Energy level (collision energy 10, 20 and 40 eV), whatever collision energies it lists.
+    Each adduct uses CFM-ID's model for it; other adducts are an error unless --skip-unsupported.
     """
     if not options["overwrite"]:
         for existing in (options["save_dir"] / options["out_name"], options["save_dir"] / "cfm_out"):

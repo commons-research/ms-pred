@@ -128,6 +128,61 @@ def test_cfmid_predict_end_to_end(tmp_path):
 
 @pytest.mark.integration
 @needs_cfmid_image
+def test_cfmid_predict_uses_the_negative_mode_model_for_m_minus_h(tmp_path):
+    labels = write_labels(tmp_path / "labels.tsv", [
+        ("aspirin_pos", ASPIRIN, "[M+H]+", "['20']"),
+        ("aspirin_neg", ASPIRIN, "[M-H]-", "['20']"),
+    ])
+    save_dir = tmp_path / "out"
+    result = cfmid_predict(labels, save_dir, "--num-workers", "2")
+    assert result.exit_code == 0, result.output
+
+    db = PredSpecDB(save_dir / "preds.hdf5", mode="r")
+    try:
+        pos = db.read("pred_aspirin_pos", 20, ASPIRIN_IKEY)
+        neg = db.read("pred_aspirin_neg", 20, ASPIRIN_IKEY)
+    finally:
+        db.close()
+    assert pos.adduct == "[M+H]+" and neg.adduct == "[M-H]-"
+    # Aspirin [M-H]- is 179.0350: fragments lie below it, are anions, and include its CO2 loss (135.0452).
+    assert neg.masses.max() < 179.04
+    assert all("-]" in smiles for smiles in neg.meta["frag_smiles"])
+    assert np.isclose(neg.masses, 135.0452, atol=1e-3).any()
+    assert all("+]" in smiles for smiles in pos.meta["frag_smiles"])
+
+
+@pytest.mark.integration
+@needs_cfmid_image
+def test_cfmid_predict_refuses_unsupported_adducts_unless_skipped(tmp_path):
+    labels = write_labels(tmp_path / "labels.tsv", [
+        ("ethanol_h", "CCO", "[M+H]+", "['20']"),
+        ("ethanol_na", "CCO", "[M+Na]+", "['20']"),
+        ("caffeine_na", "Cn1cnc2c1c(=O)n(C)c(=O)n2C", "[M+Na]+", "['20']"),
+        ("ethanol_nh4", "CCO", "[M+NH4]+", "['20']"),
+    ])
+    refused = cfmid_predict(labels, tmp_path / "refused")
+    assert refused.exit_code != 0
+    assert "[M+Na]+ (2 rows)" in refused.output and "[M+NH4]+ (1 rows)" in refused.output
+    assert "--skip-unsupported" in refused.output
+    assert not (tmp_path / "refused" / "cfm_out").exists()
+    assert not (tmp_path / "refused" / "preds.hdf5").exists()
+
+    save_dir = tmp_path / "skipped"
+    skipped = cfmid_predict(labels, save_dir, "--skip-unsupported")
+    assert skipped.exit_code == 0, skipped.output
+    log = (save_dir / "cfmid_predict.log").read_text()
+    assert "WARNING" in log and "[M+Na]+ (2 rows)" in log and "[M+NH4]+ (1 rows)" in log
+    db = PredSpecDB(save_dir / "preds.hdf5", mode="r")
+    try:
+        assert db.read("pred_ethanol_h", 20, f"ikey {inchikey_from_smiles('CCO')}").adduct == "[M+H]+"
+        for spec in ("pred_ethanol_na", "pred_caffeine_na", "pred_ethanol_nh4"):
+            assert len(db.get_entries(spec)[0]) == 0
+    finally:
+        db.close()
+
+
+@pytest.mark.integration
+@needs_cfmid_image
 def test_cfmid_predict_with_a_missing_image_is_a_clear_error(tmp_path):
     labels = write_labels(tmp_path / "labels.tsv", [("a", "CCO", "[M+H]+", "['20']")])
     result = cfmid_predict(labels, tmp_path / "out", "--image", "ms-pred/no-such-cfmid:none")

@@ -23,7 +23,7 @@ from rdkit import Chem
 import ms_pred.common as common
 
 ENERGY_LEVELS = {"energy0": 10.0, "energy1": 20.0, "energy2": 40.0}  # CFM-ID block -> collision energy (eV)
-PARAM_DIRS = {"[M+H]+": "/trained_models_cfmid4.0/[M+H]+"}  # adduct -> CFM-ID model inside the image
+PARAM_DIRS = {adduct: f"/trained_models_cfmid4.0/{adduct}" for adduct in ("[M+H]+", "[M-H]-")}  # CFM-ID models in the image
 _CONTAINER_OUT = "/cfm_out"
 
 
@@ -54,12 +54,21 @@ def check_docker(image: str) -> None:
         raise CfmidError(f"Docker image {image} is not available locally; run `docker pull {image}`.")
 
 
-def group_labels(labels: pd.DataFrame) -> list[MoleculeGroup]:
-    """Group labels rows by (canonical SMILES, adduct); rows rdkit can't parse are dropped with a warning."""
-    unsupported = labels.loc[~labels["ionization"].isin(PARAM_DIRS), "ionization"].value_counts()
+def group_labels(labels: pd.DataFrame, skip_unsupported: bool) -> list[MoleculeGroup]:
+    """Group labels rows by (canonical SMILES, adduct); rows rdkit can't parse are dropped with a warning.
+
+    Rows whose adduct has no CFM-ID model raise :class:`CfmidError`, or are dropped with a warning
+    if ``skip_unsupported``.
+    """
+    supported = labels["ionization"].isin(PARAM_DIRS)
+    unsupported = labels.loc[~supported, "ionization"].value_counts()
     if len(unsupported):
         counts = ", ".join(f"{adduct} ({n} rows)" for adduct, n in unsupported.items())
-        raise CfmidError(f"CFM-ID cannot predict adducts: {counts}. Supported: {', '.join(PARAM_DIRS)}.")
+        if not skip_unsupported:
+            raise CfmidError(f"CFM-ID cannot predict adducts: {counts}. Supported: {', '.join(PARAM_DIRS)}. "
+                             f"Pass --skip-unsupported to drop these rows.")
+        logging.warning("Skipping rows with adducts CFM-ID cannot predict: %s", counts)
+        labels = labels[supported]
     specs_by_key: dict[tuple[str, str], list[str]] = {}
     for spec, smiles, adduct in labels[["spec", "smiles", "ionization"]].itertuples(index=False):
         mol = Chem.MolFromSmiles(smiles)
@@ -157,7 +166,7 @@ def predict(options: dict) -> None:
     logging.info("\n%s", args_yaml)
     (save_dir / "args.yaml").write_text(args_yaml)
 
-    groups = group_labels(pd.read_csv(options["labels"], sep="\t"))
+    groups = group_labels(pd.read_csv(options["labels"], sep="\t"), options["skip_unsupported"])
     logging.info("%d specs share %d (SMILES, adduct) groups", sum(len(g.specs) for g in groups), len(groups))
     cfm_out = save_dir / "cfm_out"
     shutil.rmtree(cfm_out, ignore_errors=True)  # stale outputs would be read as this run's
