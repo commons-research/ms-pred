@@ -1,7 +1,6 @@
 """``analysis/spec_pred_eval.py``: scoring binned predictions against labeled spectra."""
 import importlib
 import json
-import logging
 from argparse import Namespace
 from pathlib import Path
 
@@ -21,68 +20,154 @@ def spec_pred_eval(monkeypatch):
     return importlib.import_module("spec_pred_eval")
 
 
-def _write_dataset(root: Path):
+def _write_dataset(root: Path, labels: dict, true_specs):
+    """``labels`` maps spec to its labeled collision energies; ``true_specs`` lists (spec, CE) on disk."""
     dataset = root / "data" / "spec_datasets" / "tiny"
     (dataset / "subformulae").mkdir(parents=True)
-    (dataset / "labels.tsv").write_text(
-        "spec\tionization\nmatched\t[M+H]+\nunlabeled\t[M+H]+\n"
+    rows = "".join(
+        f"{spec}\t[M+H]+\t{[str(ce) for ce in ces]}\n" for spec, ces in labels.items()
     )
+    (dataset / "labels.tsv").write_text("spec\tionization\tcollision_energies\n" + rows)
     subform = common.HDF5Dataset(dataset / "subformulae" / "subform.hdf5", mode="w")
-    # One true spectrum: a single peak at m/z 50, bin 500 of 15000 bins up to m/z 1500.
-    subform.write_str(
-        "matched_collision 20.json",
-        json.dumps({"output_tbl": {"mono_mass": [50.0], "ms2_inten": [1.0]}}),
-    )
+    # Each true spectrum: a single peak at m/z 50, bin 500 of 15000 bins up to m/z 1500.
+    for spec, ce in true_specs:
+        subform.write_str(
+            f"{spec}_collision {ce}.json",
+            json.dumps({"output_tbl": {"mono_mass": [50.0], "ms2_inten": [1.0]}}),
+        )
     subform.close()
 
 
-def _write_preds(path: Path, specs):
+def _write_preds(path: Path, preds):
+    """``preds`` lists (spec, predicted CE); every prediction is the single peak of the true spectra."""
     db = common.PredSpecDB(
         path, mode="w", has_probs=False, has_brokens=False, has_masses=False,
         has_masses_no_adduct=False, has_frag_form_vecs=False, has_frags=False, has_intens=True,
     )
     binned = np.zeros(15000, dtype=np.float32)
     binned[500] = 1.0
-    for spec in specs:
+    for spec, ce in preds:
         db.write(
-            f"{spec}_collision 20",
-            common.MassSpec(collision_energy=20, root_canonical_smiles="CCO", intens=binned),
+            spec, common.MassSpec(collision_energy=ce, root_canonical_smiles="CCO", intens=binned),
         )
     db.close()
 
 
-def _evaluate(spec_pred_eval, root: Path, specs) -> dict:
-    _write_dataset(root)
-    _write_preds(root / "preds.hdf5", specs)
+def _evaluate(spec_pred_eval, root: Path, labels: dict, true_specs, preds, **options) -> dict:
+    _write_dataset(root, labels, true_specs)
+    _write_preds(root / "preds.hdf5", preds)
     outfile = root / "pred_eval.yaml"
-    spec_pred_eval.main(Namespace(
-        dataset="tiny", formula_dir_name="subform.hdf5",
-        binned_pred_file=str(root / "preds.hdf5"), outfile=str(outfile),
-        min_inten=1e-5, max_peaks=20,
-    ))
+    spec_pred_eval.main(Namespace(**{
+        "dataset": "tiny", "formula_dir_name": "subform.hdf5",
+        "binned_pred_file": str(root / "preds.hdf5"), "outfile": str(outfile),
+        "min_inten": 1e-5, "max_peaks": 20, "ce_match": "exact", **options,
+    }))
     return yaml.safe_load(outfile.read_text())
 
 
-def test_predictions_without_a_true_spectrum_are_counted_and_logged(
-    spec_pred_eval, tmp_path, monkeypatch, caplog
-):
+@pytest.fixture
+def in_tmp(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with caplog.at_level(logging.WARNING):
-        result = _evaluate(spec_pred_eval, tmp_path, ("matched", "unlabeled"))
+    return tmp_path
 
-    assert result["num_unmatched"] == 1
-    assert "1 of 2 predictions have no true spectrum" in caplog.text
-    # The matched prediction is the true spectrum itself.
-    assert [entry["name"] for entry in result["individuals"]] == ["matched_collision 20"]
+
+def test_exact_scores_each_labeled_collision_energy_against_the_prediction_at_it(
+    spec_pred_eval, in_tmp
+):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20, 40]},
+        true_specs=[("mol", 20), ("mol", 40)],
+        preds=[("mol", 20), ("mol", 40)],
+    )
+
+    assert result["ce_match"] == "exact"
+    assert result["num_unmatched"] == 0
+    assert result["num_unscored"] == 0
+    rows = sorted(result["individuals"], key=lambda row: row["name"])
+    assert [(row["name"], row["energy_level"], row["collision_bin"]) for row in rows] == [
+        ("mol_collision 20", 20.0, "10 - 20"),
+        ("mol_collision 40", 40.0, "30 - 40"),
+    ]
+    # Each prediction is its true spectrum itself.
     assert result["avg_cos_sim"] == pytest.approx(1.0)
     assert result["avg_coverage"] == pytest.approx(1.0)
 
 
-def test_evaluation_with_no_matched_prediction_still_reports_the_count(
-    spec_pred_eval, tmp_path, monkeypatch
-):
-    monkeypatch.chdir(tmp_path)
-    result = _evaluate(spec_pred_eval, tmp_path, ("unlabeled",))
+def test_exact_is_the_default_mode(spec_pred_eval, in_tmp):
+    _write_dataset(in_tmp, {"mol": [20]}, [("mol", 20)])
+    _write_preds(in_tmp / "preds.hdf5", [("mol", 20)])
+    outfile = in_tmp / "pred_eval.yaml"
+    spec_pred_eval.main(spec_pred_eval.get_args([
+        "--dataset", "tiny", "--formula-dir-name", "subform.hdf5",
+        "--binned-pred-file", str(in_tmp / "preds.hdf5"), "--outfile", str(outfile),
+    ]))
+
+    result = yaml.safe_load(outfile.read_text())
+    assert result["ce_match"] == "exact"
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def test_a_prediction_with_no_labeled_collision_energy_at_it_is_unmatched(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20]},
+        true_specs=[("mol", 20)],
+        preds=[("mol", 20), ("mol", 40)],
+    )
 
     assert result["num_unmatched"] == 1
+    assert result["num_unscored"] == 0
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def test_a_labeled_collision_energy_with_no_prediction_at_it_is_unscored(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20, 30]},
+        true_specs=[("mol", 20), ("mol", 30)],
+        preds=[("mol", 20)],
+    )
+
+    assert result["num_unscored"] == 1
+    assert result["num_unmatched"] == 0
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def test_a_labeled_collision_energy_without_a_true_spectrum_is_unscored(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20, 40]},
+        true_specs=[("mol", 20)],
+        preds=[("mol", 20), ("mol", 40)],
+    )
+
+    assert result["num_unscored"] == 1
+    # The prediction at 40 eV served no scored pair.
+    assert result["num_unmatched"] == 1
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def test_spectra_without_predictions_are_not_unscored(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20], "unpredicted": [20, 40]},
+        true_specs=[("mol", 20), ("unpredicted", 20), ("unpredicted", 40)],
+        preds=[("mol", 20)],
+    )
+
+    assert result["num_unscored"] == 0
+    assert [row["name"] for row in result["individuals"]] == ["mol_collision 20"]
+
+
+def test_evaluation_with_no_scored_pair_still_reports_the_counts(spec_pred_eval, in_tmp):
+    result = _evaluate(
+        spec_pred_eval, in_tmp,
+        labels={"mol": [20]},
+        true_specs=[],
+        preds=[("mol", 20)],
+    )
+
+    assert result["num_unmatched"] == 1
+    assert result["num_unscored"] == 1
     assert result["individuals"] == []

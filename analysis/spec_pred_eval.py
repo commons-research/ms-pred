@@ -3,6 +3,7 @@
 Use to compare binned predictions to ground truth spec values
 
 """
+import ast
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -52,7 +53,7 @@ def entropy_sim_fn(pred_ar, true_spec):
     return entropy_sim
 
 
-def get_args():
+def get_args(argv=None):
     """get_args."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", default="nist20")
@@ -68,7 +69,46 @@ def get_args():
     parser.add_argument(
         "--max-peaks", type=int, default=20, help="Max num peaks to call"  # 20,
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--ce-match",
+        choices=sorted(CE_MATCHERS),
+        default="exact",
+        help="CE matching: how each labeled collision energy of a spectrum (from the labels "
+        "file's collision_energies column) is paired with a prediction of that spectrum. "
+        "exact: the prediction at the same collision energy, in whole eV.",
+    )
+    return parser.parse_args(argv)
+
+
+def _parse_collision_energies(raw) -> list:
+    """Labeled collision energies of one labels row, as floats, parsed as in data prep.
+
+    Collision energies equal in whole eV name the same true spectrum, so only the first is kept.
+    """
+    try:
+        ces = ast.literal_eval(raw) if isinstance(raw, str) else []
+    except (SyntaxError, ValueError):
+        ces = []
+    unique = {}
+    for ce in ces or []:
+        ce = common.collision_energy_to_float(ce)
+        unique.setdefault(f"{ce:.0f}", ce)
+    return list(unique.values())
+
+
+def _match_exact(labeled_ces, predicted_ces):
+    """Pair each labeled collision energy with the index of the prediction at it, in whole eV.
+
+    Yields (labeled CE, prediction index or None when no prediction is at that collision energy).
+    """
+    by_ev = {}
+    for i, ce in enumerate(predicted_ces):
+        by_ev.setdefault(f"{ce:.0f}", i)
+    for labeled_ce in labeled_ces:
+        yield labeled_ce, by_ev.get(f"{labeled_ce:.0f}")
+
+
+CE_MATCHERS = {"exact": _match_exact}
 
 
 def process_spec_file(spec_name, num_bins: int, upper_limit: int, spec_dir: Path):
@@ -139,12 +179,17 @@ def main(args):
     """main."""
     dataset = args.dataset
     formula_dir_name = args.formula_dir_name
+    ce_match = args.ce_match
     data_folder = Path(f"data/spec_datasets/{dataset}/subformulae/{formula_dir_name}")
     min_inten = args.min_inten
     max_peaks = args.max_peaks
     data_label = data_folder.parent.parent / 'labels.tsv'
     data_df = pd.read_csv(data_label, sep='\t')
     name_to_ion = dict(data_df[["spec", "ionization"]].values)
+    name_to_labeled_ces = {
+        spec: _parse_collision_energies(raw)
+        for spec, raw in data_df[["spec", "collision_energies"]].values
+    }
 
     binned_pred_file = Path(args.binned_pred_file)
     outfile = args.outfile
@@ -155,15 +200,14 @@ def main(args):
 
     pred_specs = common.PredSpecDB(h5_path=binned_pred_file, mode='r')
 
-    pred_spec_ars = []
-    pred_smiles = []
-    pred_spec_names = []
-    collision_energies = []
-    ion_types = []
+    # spec -> its predictions, as (predicted collision energy, binned intensities, smiles)
+    spec_to_preds = defaultdict(list)
+    num_preds = 0
 
     num_bins = None
     upper_limit = None
     for spec_id, spec_data2 in pred_specs.get_all_specs():
+        spec = common.rm_collision_str(spec_id)
         for spec_id2, spec_data in spec_data2.items():
             cur_upper_limit = int(_get_spec_meta_value(spec_data, "upper_limit"))
             cur_num_bins = int(_get_spec_meta_value(spec_data, "num_bins"))
@@ -177,39 +221,53 @@ def main(args):
                     f"got num_bins={cur_num_bins}, upper_limit={cur_upper_limit} "
                     f"for {spec_id}/{spec_id2}"
                 )
-            name = spec_id
-            smiles = spec_data['root_canonical_smiles']
-            name = common.rm_collision_str(name)
-            collision_eng_key = common.get_collision_energy(spec_id)
-            pred_spec_ars.append(spec_data['intens'][:])
-            pred_smiles.append(smiles)
-            pred_spec_names.append(name + f'_collision {float(collision_eng_key):.0f}')
-            collision_energies.append(collision_eng_key)
-            ion_types.append(name_to_ion[name])
+            spec_to_preds[spec].append((
+                float(common.get_collision_energy(spec_id2)),
+                spec_data['intens'][:],
+                spec_data['root_canonical_smiles'],
+            ))
+            num_preds += 1
 
     if num_bins is None or upper_limit is None:
         raise ValueError(f"No prediction spectra found in {binned_pred_file}")
+
+    # CE matching: (spec, labeled CE, prediction index) per pair; labeled CEs left unpaired are unscored.
+    pairs = []
+    num_unscored = 0
+    for spec, preds in spec_to_preds.items():
+        matches = CE_MATCHERS[ce_match](
+            name_to_labeled_ces.get(spec, []), [pred[0] for pred in preds]
+        )
+        for labeled_ce, pred_idx in matches:
+            if pred_idx is None:
+                num_unscored += 1
+            else:
+                pairs.append((spec, labeled_ce, pred_idx))
 
     read_spec = partial(
         process_spec_file,
         num_bins=num_bins,
         upper_limit=upper_limit,
-        spec_dir=data_folder,
+        # Absolute: pooled workers may outlive a change of working directory.
+        spec_dir=data_folder.resolve(),
     )
-    true_specs = common.chunked_parallel(
-        pred_spec_names, read_spec, chunks=100, max_cpu=16
+    true_spec_names = [f"{spec}_collision {labeled_ce:.0f}" for spec, labeled_ce, _ in pairs]
+    true_specs = (
+        common.chunked_parallel(true_spec_names, read_spec, chunks=100, max_cpu=16)
+        if true_spec_names else []
     )
     running_lists = defaultdict(lambda: [])
     output_entries = []
-    num_unmatched = 0
-    for pred_ar, pred_smi, pred_spec, collision_energy, ion_type, true_spec in zip(
-        pred_spec_ars, pred_smiles, pred_spec_names, collision_energies, ion_types, true_specs
+    used_preds = set()
+    for (spec, labeled_ce, pred_idx), true_spec_name, true_spec in zip(
+        pairs, true_spec_names, true_specs
     ):
         if true_spec is None:
-            num_unmatched += 1
+            num_unscored += 1
             continue
-
-        # Don't norm spec
+        used_preds.add((spec, pred_idx))
+        energy_level, pred_ar, pred_smi = spec_to_preds[spec][pred_idx]
+        ion_type = name_to_ion[spec]
         ## Norm pred spec by max
         # if np.max(pred_ar) > 0:
         #    pred_ar = np.array(pred_ar) / np.max(pred_ar)
@@ -277,7 +335,8 @@ def main(args):
 
         # Load true spec
         output_entry = {
-            "name": str(pred_spec),
+            "name": true_spec_name,
+            "energy_level": energy_level,
             "inchi": ikey,
             "cos_sim": float(cos_sim),
             "cos_sim_zero_pep": float(cos_sim_zero_pep),
@@ -290,7 +349,7 @@ def main(args):
             "len_pred": len(pos_bins),
             "compound_mass": smiles_mass,
             "mass_bin": common.bin_mass_results(smiles_mass),
-            "collision_bin": common.bin_collision_results(collision_energy),
+            "collision_bin": common.bin_collision_results(labeled_ce),
             "ion_type": ion_type,
         }
 
@@ -305,16 +364,25 @@ def main(args):
         running_lists["len_targ"].append(len(true_bins))
         running_lists["len_pred"].append(len(pos_bins))
 
+    num_unmatched = num_preds - len(used_preds)
     if num_unmatched:
         logging.warning(
-            "%d of %d predictions have no true spectrum in %s and were not scored",
-            num_unmatched, len(pred_spec_names), data_folder,
+            "%d of %d predictions were not used in any scored pair (--ce-match %s)",
+            num_unmatched, num_preds, ce_match,
+        )
+    if num_unscored:
+        logging.warning(
+            "%d labeled collision energies of predicted spectra were not scored: no prediction "
+            "paired with them (--ce-match %s) or no true spectrum in %s",
+            num_unscored, ce_match, data_folder,
         )
 
     final_output = {
         "dataset": dataset,
         "data_folder": str(data_folder),
+        "ce_match": ce_match,
         "num_unmatched": num_unmatched,
+        "num_unscored": num_unscored,
         "individuals": sorted(output_entries, key=lambda x: x["cos_sim"]),
     }
 
@@ -324,7 +392,7 @@ def main(args):
         final_output[f"std_{k}"] = float(np.std(v))
         final_output[f"sem_{k}"] = float(sem(v))
 
-    # With no matched prediction there is nothing to group; the YAML still reports num_unmatched.
+    # With no scored pair there is nothing to group; the YAML still reports the counts.
     df = pd.DataFrame(output_entries)
     for grouped_key in ["mass_bin", "collision_bin", "ion_type"] if output_entries else []:
         df_grouped = pd.concat(
