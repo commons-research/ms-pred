@@ -25,7 +25,7 @@ def cfmid():
 @click.option("--save-dir", type=click.Path(file_okay=False, path_type=Path),
               default=lambda: Path("results") / f"{datetime.now().astimezone():%Y_%m_%d}_cfmid_predict",
               show_default="results/<date>_cfmid_predict",
-              help="Directory for predictions, CFM-ID's raw output (cfm_out/), args.yaml and logs.")
+              help="Directory for predictions, CFM-ID's raw output (cfm_out/), failed.tsv, args.yaml and logs.")
 @click.option("--out-name", default="preds.hdf5", show_default=True, help="Prediction file name inside --save-dir.")
 @subset_options
 @click.option("--image", default=MODEL_REGISTRY["cfmid"]["version"], show_default=True,
@@ -44,6 +44,8 @@ def predict(**options):
     CFM-ID runs once per unique (canonical SMILES, adduct). Each spec is stored three times, once
     per Energy level (collision energy 10, 20 and 40 eV), whatever collision energies it lists.
     Each adduct uses CFM-ID's model for it; other adducts are an error unless --skip-unsupported.
+    Molecules CFM-ID gives no usable output for are listed in <save-dir>/failed.tsv; the command
+    fails only if every molecule fails.
     """
     check_subset_options(options["subset"], options["dataset"], options["split"])
     if not options["overwrite"]:

@@ -1,4 +1,5 @@
 """``ms-pred cfmid``: turning CFM-ID output into stored spectra, and the command end to end."""
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,7 +23,7 @@ IMAGE = "wishartlab/cfmid:latest"
 def test_cfmid_output_is_stored_once_per_energy_level_for_every_spec(tmp_path):
     # aspirin.log is real `cfm-predict ... 1` output (wishartlab/cfmid, CFM-ID 4.4.7, [M+H]+).
     group = MoleculeGroup(mol_id="aspirin", smiles=ASPIRIN, adduct="[M+H]+", specs=("spec_a", "spec_b"))
-    write_predictions(tmp_path / "preds.hdf5", [group], FIXTURES)
+    assert write_predictions(tmp_path / "preds.hdf5", tmp_path / "failed.tsv", [group], FIXTURES) == []
 
     db = PredSpecDB(tmp_path / "preds.hdf5", mode="r")
     try:
@@ -44,6 +45,33 @@ def test_cfmid_output_is_stored_once_per_energy_level_for_every_spec(tmp_path):
             assert len(high.masses) == len(high.meta["frag_smiles"]) == 11
             assert high.intens.max() == pytest.approx(1.0)
             assert high.meta["frag_smiles"][0] == "C#C[OH2+]"
+    finally:
+        db.close()
+    assert pd.read_csv(tmp_path / "failed.tsv", sep="\t").empty
+
+
+def test_molecules_with_missing_or_broken_cfmid_output_are_recorded_in_failed_tsv(tmp_path):
+    # truncated.log is aspirin.log cut inside its fragment list; empty.log is an empty file.
+    groups = [
+        MoleculeGroup(mol_id="aspirin", smiles=ASPIRIN, adduct="[M+H]+", specs=("ok",)),
+        MoleculeGroup(mol_id="truncated", smiles=ASPIRIN, adduct="[M-H]-", specs=("cut_a", "cut_b")),
+        MoleculeGroup(mol_id="empty", smiles="CCO", adduct="[M+H]+", specs=("blank",)),
+        MoleculeGroup(mol_id="missing", smiles="CCN", adduct="[M+H]+", specs=("absent",)),
+    ]
+    failures = write_predictions(tmp_path / "preds.hdf5", tmp_path / "failed.tsv", groups, FIXTURES)
+
+    assert [f.group.mol_id for f in failures] == ["truncated", "empty", "missing"]
+    failed = pd.read_csv(tmp_path / "failed.tsv", sep="\t")
+    assert list(failed.columns) == ["smiles", "adduct", "reason", "specs"]
+    assert failed[["smiles", "adduct", "specs"]].values.tolist() == [
+        [ASPIRIN, "[M-H]-", "cut_a,cut_b"], ["CCO", "[M+H]+", "blank"], ["CCN", "[M+H]+", "absent"],
+    ]
+    assert failed["reason"].tolist()[1:] == ["no spectra in CFM-ID output", "no CFM-ID output"]
+    assert failed["reason"][0].startswith("unparsable CFM-ID output")
+
+    db = PredSpecDB(tmp_path / "preds.hdf5", mode="r")
+    try:
+        assert db.get_all_names() == ["pred_ok"]
     finally:
         db.close()
 
@@ -74,6 +102,57 @@ def test_cfmid_predict_subset_needs_dataset_and_split(tmp_path, given):
     assert result.exit_code == 2
     assert "--subset needs --dataset and --split." in result.output
     assert not (tmp_path / "out").exists()
+
+
+FAKE_DOCKER = """#!/bin/sh
+# Stands in for docker: every command succeeds; `run` copies $FAKE_CFMID_LOG to mol0.log in the mounted cfm_out.
+if [ "$1" = run ]; then
+    while [ $# -gt 0 ]; do
+        [ "$1" = -v ] && out="${2%%:*}"
+        shift
+    done
+    [ -n "$FAKE_CFMID_LOG" ] && cp "$FAKE_CFMID_LOG" "$out/mol0.log"
+fi
+exit 0
+"""
+
+
+def fake_docker_env(tmp_path, cfmid_log):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(FAKE_DOCKER)
+    (bin_dir / "docker").chmod(0o755)
+    return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_CFMID_LOG": cfmid_log}
+
+
+def test_cfmid_predict_warns_about_failed_molecules_and_succeeds_if_any_is_predicted(tmp_path):
+    labels = write_labels(tmp_path / "labels.tsv", [
+        ("aspirin", ASPIRIN, "[M+H]+", "['10']"), ("ethanol", "CCO", "[M+H]+", "['20']"),
+    ])
+    save_dir = tmp_path / "out"
+    result = cfmid_predict(labels, save_dir, env=fake_docker_env(tmp_path, str(FIXTURES / "aspirin.log")))
+
+    assert result.exit_code == 0, result.output
+    assert "CFM-ID failed on 1 of 2 molecules" in result.output
+    failed = pd.read_csv(save_dir / "failed.tsv", sep="\t")
+    assert failed[["smiles", "specs", "reason"]].values.tolist() == [["CCO", "ethanol", "no CFM-ID output"]]
+    db = PredSpecDB(save_dir / "preds.hdf5", mode="r")
+    try:
+        assert db.get_all_names() == ["pred_aspirin"]
+    finally:
+        db.close()
+
+
+def test_cfmid_predict_fails_when_every_molecule_fails(tmp_path):
+    labels = write_labels(tmp_path / "labels.tsv", [
+        ("aspirin", ASPIRIN, "[M+H]+", "['10']"), ("ethanol", "CCO", "[M+H]+", "['20']"),
+    ])
+    save_dir = tmp_path / "out"
+    result = cfmid_predict(labels, save_dir, env=fake_docker_env(tmp_path, str(FIXTURES / "empty.log")))
+
+    assert result.exit_code != 0
+    assert "CFM-ID failed on all 2 molecules" in result.output
+    assert pd.read_csv(save_dir / "failed.tsv", sep="\t")["specs"].tolist() == ["aspirin", "ethanol"]
 
 
 def _image_available():

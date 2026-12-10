@@ -45,6 +45,18 @@ class MoleculeGroup:
     specs: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class FailedMolecule:
+    """A group whose CFM-ID output is missing or can't be stored, and why."""
+
+    group: MoleculeGroup
+    reason: str
+
+
+class _BadOutput(Exception):
+    """A group's CFM-ID output can't be stored; the message is the reason."""
+
+
 def check_docker(image: str) -> None:
     """Raise :class:`CfmidError` unless ``docker`` is installed, its daemon answers and ``image`` is pulled."""
     if shutil.which("docker") is None:
@@ -127,28 +139,47 @@ def run_cfmid(groups: list[MoleculeGroup], cfm_out: Path, image: str, num_worker
         raise CfmidError(f"docker run exited with code {proc.returncode}; see the log for CFM-ID's output.")
 
 
-def write_predictions(out_path: Path, groups: list[MoleculeGroup], cfm_out: Path) -> None:
+def _read_levels(cfm_file: Path) -> dict[str, pd.DataFrame]:
+    """Each Energy level's peaks in ``cfm_file``; raise :class:`_BadOutput` unless all three have peaks."""
+    if not cfm_file.exists():
+        raise _BadOutput("no CFM-ID output")
+    try:
+        _, peaks = common.parse_cfm_out(cfm_file)
+    except (ValueError, KeyError) as e:  # cut-off peak or fragment lines
+        raise _BadOutput(f"unparsable CFM-ID output ({type(e).__name__}: {e})") from e
+    if peaks.empty:
+        raise _BadOutput("no spectra in CFM-ID output")
+    levels = {energy: peaks[peaks["energy"] == energy] for energy in ENERGY_LEVELS}
+    missing = [energy for energy, level in levels.items() if level.empty]
+    if missing:
+        raise _BadOutput(f"no peaks at {', '.join(missing)} in CFM-ID output")
+    return levels
+
+
+def write_predictions(out_path: Path, failed_path: Path, groups: list[MoleculeGroup],
+                      cfm_out: Path) -> list[FailedMolecule]:
     """Write each group's ``cfm_out/<mol_id>.log`` to ``out_path`` once per spec and Energy level.
 
     Entries are named ``pred_<spec>`` with remark ``ikey <InChIKey>``, like GLACIER's. Intensities
     are normalized to max 1, and the ``frag_smiles`` attribute holds one fragment SMILES per peak.
-    Groups without output are skipped with a warning.
+    Groups whose output is missing or can't be parsed are skipped, listed in ``failed_path`` (a TSV
+    of smiles, adduct, reason and comma-separated specs, header only if none failed) and returned.
     """
+    failures = []
     db = common.PredSpecDB(
         h5_path=out_path, mode="w", has_probs=False, has_brokens=False, has_masses=True,
         has_masses_no_adduct=False, has_frag_form_vecs=False, has_frags=False, has_intens=True,
     )
     try:
         for group in groups:
-            cfm_file = cfm_out / f"{group.mol_id}.log"
-            if not cfm_file.exists():
-                logging.warning("No CFM-ID output for %s (%s); skipping specs %s",
-                                group.smiles, group.adduct, ", ".join(group.specs))
+            try:
+                levels = _read_levels(cfm_out / f"{group.mol_id}.log")
+            except _BadOutput as e:
+                failures.append(FailedMolecule(group, str(e)))
                 continue
-            _, peaks = common.parse_cfm_out(cfm_file)
             remark = f"ikey {common.inchikey_from_smiles(group.smiles)}"
             for energy, collision_energy in ENERGY_LEVELS.items():
-                level = peaks[peaks["energy"] == energy]
+                level = levels[energy]
                 intens = level["inten"].to_numpy(dtype=np.float64)
                 spectrum = dict(
                     collision_energy=collision_energy, root_canonical_smiles=group.smiles, adduct=group.adduct,
@@ -159,6 +190,9 @@ def write_predictions(out_path: Path, groups: list[MoleculeGroup], cfm_out: Path
                     db.write(f"pred_{spec}", common.MassSpec(**spectrum))
     finally:
         db.close()
+    pd.DataFrame([(f.group.smiles, f.group.adduct, f.reason, ",".join(f.group.specs)) for f in failures],
+                 columns=["smiles", "adduct", "reason", "specs"]).to_csv(failed_path, sep="\t", index=False)
+    return failures
 
 
 def predict(options: dict) -> None:
@@ -179,5 +213,11 @@ def predict(options: dict) -> None:
     cfm_out.mkdir()
     if groups:
         run_cfmid(groups, cfm_out, options["image"], options["num_workers"], options["prob_thresh"])
-    write_predictions(save_dir / options["out_name"], groups, cfm_out)
+    failed_path = save_dir / "failed.tsv"
+    failures = write_predictions(save_dir / options["out_name"], failed_path, groups, cfm_out)
+    if failures and len(failures) == len(groups):
+        raise CfmidError(f"CFM-ID failed on all {len(groups)} molecules; see {failed_path} and the log.")
     logging.info("CFM-ID predict finished in %.1f s", time.perf_counter() - start)
+    if failures:
+        logging.warning("CFM-ID failed on %d of %d molecules; their specs are not predicted. See %s.",
+                        len(failures), len(groups), failed_path)
