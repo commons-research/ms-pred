@@ -1,6 +1,6 @@
-"""Restrict a labels table to one fold of a dataset split; shared by the models' predict commands.
+"""Restrict a labels table to one fold of a dataset split, independent of any model's predict command.
 
-The split file ``<data-root>/<dataset>/splits/<split>.tsv`` maps each ``spec`` to a fold
+The split file ``data/spec_datasets/<dataset>/splits/<split>.tsv`` maps each ``spec`` to a fold
 (``train``, ``val`` or ``test``) in its one other column.
 """
 from pathlib import Path
@@ -28,7 +28,10 @@ def check_subset_options(subset: str, dataset: str | None, split: str | None) ->
 
 def select_subset(labels, subset: str, dataset: str | None, split: str | None,
                   data_root: Path = Path("data/spec_datasets")):
-    """Return the rows of the ``labels`` DataFrame whose ``spec`` is in the ``subset`` fold of the split."""
+    """Return the rows of the ``labels`` DataFrame whose ``spec`` is in the ``subset`` fold of the split.
+
+    ``data_root`` replaces ``data/spec_datasets``, for tests.
+    """
     if subset == "none":
         return labels
     import pandas as pd
