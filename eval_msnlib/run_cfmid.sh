@@ -3,7 +3,8 @@
 #
 # Steps (stops at the first failure):
 #   1. ms-pred cfmid predict on <SUBSET_DIR>/labels.tsv into <SUBSET_DIR>/cfmid/
-#      (skipped when <SUBSET_DIR>/cfmid/preds.hdf5 exists; delete it to predict afresh)
+#      (written to preds.partial.hdf5 and renamed to preds.hdf5 once it succeeds; skipped when
+#      <SUBSET_DIR>/cfmid/preds.hdf5 exists, delete it to predict afresh)
 #   2. eval_msnlib/evaluate.py --model cfmid --ce-match nearest into <SUBSET_DIR>/cfmid/
 #   3. eval_msnlib/compare.py: figures and summary in <SUBSET_DIR>/comparison/
 # All output goes to the terminal and to <SUBSET_DIR>/cfmid/run_<timestamp>.log.
@@ -23,6 +24,7 @@ SUBSET_DIR="${SUBSET_DIR:-eval_msnlib/subset_500}"
 NUM_WORKERS="${NUM_WORKERS:-$(nproc)}"
 CFMID_DIR="$SUBSET_DIR/cfmid"
 PREDS="$CFMID_DIR/preds.hdf5"
+PARTIAL="$CFMID_DIR/preds.partial.hdf5"  # predict can leave its file behind when it fails
 
 mkdir -p "$CFMID_DIR"
 LOG="$CFMID_DIR/run_$(date +%Y%m%d_%H%M%S).log"
@@ -38,8 +40,9 @@ step "ms-pred cfmid predict"
 if [[ -e "$PREDS" ]]; then
     echo "Skipping: $PREDS exists (delete it to predict afresh)."
 else
-    uv run --extra cpu ms-pred cfmid predict \
-        --labels "$SUBSET_DIR/labels.tsv" --save-dir "$CFMID_DIR" --num-workers "$NUM_WORKERS"
+    uv run --extra cpu ms-pred cfmid predict --labels "$SUBSET_DIR/labels.tsv" --save-dir "$CFMID_DIR" \
+        --num-workers "$NUM_WORKERS" --out-name "$(basename "$PARTIAL")" --overwrite
+    mv "$PARTIAL" "$PREDS"
 fi
 
 step "evaluate CFM-ID (nearest CE matching)"

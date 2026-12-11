@@ -21,8 +21,9 @@ Options:
                                 which predicts only at its Energy levels (10, 20, 40 eV), so exact
                                 would leave most fractional-eV MSnLib spectra unmatched. Same
                                 convention as the nearest matcher of analysis/spec_pred_eval.py.
-                                Adds the matched Energy level as column matched_ev of
-                                similarities.tsv and a panel by it to 03_vs_collision_energy.png.
+                                Adds the matched predicted collision energy (for CFM-ID, its Energy
+                                level) as column matched_ev of similarities.tsv and a panel by it
+                                to 03_vs_collision_energy.png.
 
 Metrics per MSnLib spectrum (prediction matched by molecule and collision energy, see --ce-match):
   entropy_sim         Li et al. 2021 spectral entropy similarity, matchms 1.0.0 Entropy with its
@@ -37,29 +38,22 @@ Metrics per MSnLib spectrum (prediction matched by molecule and collision energy
                       experimental peaks after removing those <1% of the base peak.
 """
 import argparse
+from collections import namedtuple
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 from matchms import Spectrum
 from matchms.similarity import Entropy, ModifiedCosine
 import numpy as np
 import pandas as pd
 import seaborn as sns
 from ms_pred.common import PredSpecDB
+from shared import METRICS, MODEL_NAMES, MZ_BINS, mz_nce_pivot, plt, save_figure
 
 NUM_BINS, UPPER = 15000, 1500
-MZ_BINS = [100, 200, 250, 300, 350, 400, 450, 500, 600, 2000]  # precursor m/z bins of the violins
-HEATMAP_MZ_BINS = [100, 250, 350, 450, 2000]  # coarser bins of the m/z x NCE heatmap
 MOD_COS = ModifiedCosine()
 ENTROPY = Entropy()
-METRICS = {
-    "entropy_sim": ("entropy similarity", "entropy_sim_binned", "binned entropy (0.1 Da, unweighted, ms-pred convention)"),
-    "modified_cosine": ("modified cosine (matchms 1.0.0)", "entropy_sim", "entropy similarity (matchms 1.0.0)"),
-}
-MODEL_NAMES = {"glacier": "GLACIER", "cfmid": "CFM-ID"}
+# x label of the matched_ev panel, by model: only CFM-ID's predictions are at Energy levels (GLOSSARY.md)
+MATCHED_CE_LABELS = {"glacier": "matched predicted collision energy (eV)", "cfmid": "matched Energy level (eV)"}
 
 
 def load_preds(h5_path):
@@ -80,12 +74,15 @@ def match_exact(ev, predicted_evs):
     return next((p for p in reversed(predicted_evs) if round(p) == round(ev)), None)
 
 
+# Not shared with analysis/spec_pred_eval.py's _match_nearest: that one yields a single pair per distinct
+# whole-eV labeled CE, dropping spectra whose CEs round to the same eV; here every spectrum is scored.
 def match_nearest(ev, predicted_evs):
-    """The predicted eV closest to ev, ties going to the lower one (analysis/spec_pred_eval.py convention)."""
+    """The predicted eV closest to ev, ties going to the lower one."""
     return min(predicted_evs, key=lambda p: (abs(p - ev), p))
 
 
-CE_MATCHERS = {"exact": match_exact, "nearest": match_nearest}
+CeMatcher = namedtuple("CeMatcher", "match records_matched_ev")
+CE_MATCHERS = {"exact": CeMatcher(match_exact, False), "nearest": CeMatcher(match_nearest, True)}
 
 
 def parse_peaks(mzs, intens):
@@ -113,11 +110,12 @@ def spectral_entropy(p):
     return float(-np.sum(q * np.log(q)))
 
 
-def score(spectra, preds, ce_match="exact"):
+def score(spectra, preds, ce_match):
+    matcher = CE_MATCHERS[ce_match]
     rows = []
     for r in spectra.itertuples():
         by_ev = preds.get(r.mol_id)
-        matched_ev = CE_MATCHERS[ce_match](r.ev, list(by_ev)) if by_ev else None
+        matched_ev = matcher.match(r.ev, list(by_ev)) if by_ev else None
         if matched_ev is None:
             continue
         pred = by_ev[matched_ev]
@@ -129,7 +127,7 @@ def score(spectra, preds, ce_match="exact"):
         true_spec = Spectrum(mz=true[:, 0].astype(float), intensities=true[:, 1].astype(float), metadata={"precursor_mz": r.precursor_mz})
         rows.append({
             "identifier": r.identifier,
-            **({"matched_ev": matched_ev} if ce_match == "nearest" else {}),
+            **({"matched_ev": matched_ev} if matcher.records_matched_ev else {}),
             "entropy_sim": float(ENTROPY.pair(pred_spec, true_spec)),
             "entropy_sim_binned": binned_entropy_sim(pred, true),
             "modified_cosine": float(MOD_COS.pair(pred_spec, true_spec)["score"]),
@@ -173,7 +171,7 @@ def plot(df, out, m, model):
     name, cmp, cmp_label = METRICS[m]
     out.mkdir(parents=True, exist_ok=True)
     sns.set_theme(style="whitegrid")
-    title = f"{model} vs MSnLib [M+H]+ SINGLE_BEST_SCAN, not in MassSpecGym ({df.mol_id.nunique()} mols, {len(df)} spectra)"
+    title = f"{MODEL_NAMES[model]} vs MSnLib [M+H]+ SINGLE_BEST_SCAN, not in MassSpecGym ({df.mol_id.nunique()} mols, {len(df)} spectra)"
 
     fig, axes = plt.subplots(1, 3, figsize=(17, 4.5))
     sns.histplot(df[m], bins=40, ax=axes[0])
@@ -188,33 +186,31 @@ def plot(df, out, m, model):
     axes[2].set_xlabel(cmp_label)
     axes[2].set_ylabel(name)
     axes[2].set_title(f"Metric agreement (Spearman rho = {df[[cmp, m]].corr(method='spearman').iloc[0, 1]:.2f})")
-    fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "01_distribution.png", dpi=150); plt.close(fig)
+    save_figure(fig, out / "01_distribution.png", title)
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
     axes[0].scatter(df.precursor_mz, df[m], s=6, alpha=0.4)
     sns.regplot(data=df, x="precursor_mz", y=m, lowess=True, scatter=False, ax=axes[0], color="r")
     axes[0].set_xlabel("precursor m/z ([M+H]+)"); axes[0].set_title(f"{name} vs ion mass")
     binned_box(df, m, axes[1], "precursor_mz", MZ_BINS, "precursor m/z")
-    fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "02_vs_precursor_mz.png", dpi=150); plt.close(fig)
+    save_figure(fig, out / "02_vs_precursor_mz.png", title)
 
     by_level = "matched_ev" in df
     fig, axes = plt.subplots(1, 3 if by_level else 2, figsize=(18 if by_level else 12, 5))
     cat_box(df, m, axes[0], "nce", "collision energy (MSnLib NCE)")
-    piv = df.assign(mz_bin=pd.cut(df.precursor_mz, HEATMAP_MZ_BINS)).pivot_table(
-        index="mz_bin", columns="nce", values=m, aggfunc="mean", observed=True)
-    sns.heatmap(piv, annot=True, fmt=".2f", cmap="viridis", ax=axes[1], vmin=0, vmax=1)
+    sns.heatmap(mz_nce_pivot(df, df[m]), annot=True, fmt=".2f", cmap="viridis", ax=axes[1], vmin=0, vmax=1)
     axes[1].set_title(f"mean {name} by m/z bin x NCE")
     axes[1].set_ylabel("precursor m/z bin")
     axes[1].tick_params(axis="y", rotation=0)
     if by_level:
-        cat_box(df, m, axes[2], "matched_ev", "matched Energy level (eV)")
-    fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "03_vs_collision_energy.png", dpi=150); plt.close(fig)
+        cat_box(df, m, axes[2], "matched_ev", MATCHED_CE_LABELS[model])
+    save_figure(fig, out / "03_vs_collision_energy.png", title)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
     cat_box(df, m, axes[0], "source_instrument", "instrument (MSnLib source_instrument)")
     cat_box(df, m, axes[1], "description", "MSnLib sub-library")
     cat_box(df, m, axes[2], "quality_chimeric", "MSnLib chimeric flag")
-    fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "04_vs_instrument_library_quality.png", dpi=150); plt.close(fig)
+    save_figure(fig, out / "04_vs_instrument_library_quality.png", title)
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
     for ax, col, label in [
@@ -229,7 +225,7 @@ def plot(df, out, m, model):
         ax.set_xlabel(label); ax.set_title(f"Spearman rho = {rho:.2f}")
     if (df.n_true_peaks > 0).all():
         axes[0, 1].set_xscale("log")
-    fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "05_vs_molecule_and_spectrum.png", dpi=150); plt.close(fig)
+    save_figure(fig, out / "05_vs_molecule_and_spectrum.png", title)
 
 
 def summarize(df):
@@ -255,7 +251,7 @@ def main(args):
     print(f"matched {len(df)}/{len(spectra)} spectra to predictions")
     df.to_csv(out / "similarities.tsv", sep="\t", index=False)
     for m in METRICS:
-        plot(df, out / "plots" / m, m, MODEL_NAMES[args.model])
+        plot(df, out / "plots" / m, m, args.model)
     summary = summarize(df)
     (out / "summary.txt").write_text(summary + "\n")
     print(summary)

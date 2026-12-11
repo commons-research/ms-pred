@@ -13,9 +13,19 @@ pytest.importorskip("matchms")
 pytest.importorskip("seaborn")
 pytest.importorskip("statsmodels")
 
-EVALUATE = Path(__file__).parents[1] / "eval_msnlib" / "evaluate.py"
+EVAL_DIR = Path(__file__).parents[1] / "eval_msnlib"
+EVALUATE = EVAL_DIR / "evaluate.py"
 PLOTS = ["01_distribution.png", "02_vs_precursor_mz.png", "03_vs_collision_energy.png",
          "04_vs_instrument_library_quality.png", "05_vs_molecule_and_spectrum.png"]
+
+
+def _preds_db(preds_path: Path):
+    """An empty prediction DB at ``preds_path`` (parents created), open for writing."""
+    preds_path.parent.mkdir(parents=True, exist_ok=True)
+    return common.PredSpecDB(
+        h5_path=preds_path, mode="w", has_probs=False, has_brokens=False, has_masses=True,
+        has_masses_no_adduct=False, has_frag_form_vecs=False, has_frags=False, has_intens=True,
+    )
 
 
 def _write_subset(sub: Path, preds_path: Path):
@@ -34,11 +44,7 @@ def _write_subset(sub: Path, preds_path: Path):
             ))
     sub.mkdir(parents=True)
     pd.DataFrame(rows).to_parquet(sub / "spectra.parquet")
-    preds_path.parent.mkdir(parents=True, exist_ok=True)
-    db = common.PredSpecDB(
-        h5_path=preds_path, mode="w", has_probs=False, has_brokens=False, has_masses=True,
-        has_masses_no_adduct=False, has_frag_form_vecs=False, has_frags=False, has_intens=True,
-    )
+    db = _preds_db(preds_path)
     for r in rows:
         if r["identifier"].endswith("0") or r["mol_id"] != "msnlib_a":
             mz = r["precursor_mz"]
@@ -61,11 +67,7 @@ def _write_energy_level_subset(sub: Path, preds_path: Path):
         ))
     sub.mkdir(parents=True)
     pd.DataFrame(rows).to_parquet(sub / "spectra.parquet")
-    preds_path.parent.mkdir(parents=True, exist_ok=True)
-    db = common.PredSpecDB(
-        h5_path=preds_path, mode="w", has_probs=False, has_brokens=False, has_masses=True,
-        has_masses_no_adduct=False, has_frag_form_vecs=False, has_frags=False, has_intens=True,
-    )
+    db = _preds_db(preds_path)
     for level, mzs in [(10, [300.0, 150.0]), (20, [150.0, 100.0]), (40, [100.0, 80.0])]:
         db.write("pred_msnlib_a", common.MassSpec(
             collision_energy=level, root_canonical_smiles="CCO", adduct="[M+H]+", remark="ikey X",
@@ -81,6 +83,7 @@ def _evaluate(monkeypatch, *args) -> list:
     suptitle = Figure.suptitle
     monkeypatch.setattr(Figure, "suptitle", lambda self, t, **kw: titles.append(t) or suptitle(self, t, **kw))
     monkeypatch.setattr(sys, "argv", [str(EVALUATE), *args])
+    monkeypatch.syspath_prepend(str(EVAL_DIR))  # run as a script, evaluate.py imports its sibling shared.py
     runpy.run_path(str(EVALUATE), run_name="__main__")
     return titles
 
@@ -129,13 +132,18 @@ def _ce_figure_xlabels(monkeypatch) -> list:
     return labels
 
 
-def test_nearest_ce_match_pairs_fractional_ev_spectra_with_the_closest_energy_level(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model, panel_label", [
+    ("cfmid", "matched Energy level (eV)"),  # CFM-ID predicts at its Energy levels
+    ("glacier", "matched predicted collision energy (eV)"),  # any other model's predicted CEs aren't Energy levels
+])
+def test_nearest_ce_match_pairs_fractional_ev_spectra_with_the_closest_energy_level(
+        tmp_path, monkeypatch, model, panel_label):
     sub, out = tmp_path / "subset", tmp_path / "cfmid"
     preds = tmp_path / "cfmid_preds" / "preds.hdf5"
     _write_energy_level_subset(sub, preds)
     ce_xlabels = _ce_figure_xlabels(monkeypatch)
 
-    _evaluate(monkeypatch, "--subset-dir", str(sub), "--model", "cfmid", "--preds", str(preds),
+    _evaluate(monkeypatch, "--subset-dir", str(sub), "--model", model, "--preds", str(preds),
               "--out-dir", str(out), "--ce-match", "nearest")
 
     sims = pd.read_csv(out / "similarities.tsv", sep="\t").set_index("ev")
@@ -143,10 +151,10 @@ def test_nearest_ce_match_pairs_fractional_ev_spectra_with_the_closest_energy_le
     assert sims.matched_ev.to_dict() == {9.6: 10, 14.4: 10, 15.0: 10, 28.8: 20, 38.4: 40}
     # Matched to 10 eV, whose prediction shares both of 9.6 eV's peak m/z values: a positive score.
     assert sims.loc[9.6, "modified_cosine"] > 0 and sims.loc[28.8, "modified_cosine"] > 0
-    assert len(ce_xlabels) == 2 and all(any("Energy level" in x for x in fig) for fig in ce_xlabels)
+    assert len(ce_xlabels) == 2 and all(panel_label in fig for fig in ce_xlabels)
 
 
-def test_exact_ce_match_is_the_default_and_leaves_fractional_ev_spectra_unmatched(tmp_path, monkeypatch):
+def test_exact_ce_match_is_the_default_and_leaves_ev_not_rounding_to_an_energy_level_unmatched(tmp_path, monkeypatch):
     sub, out = tmp_path / "subset", tmp_path / "cfmid"
     preds = tmp_path / "cfmid_preds" / "preds.hdf5"
     _write_energy_level_subset(sub, preds)
@@ -156,6 +164,6 @@ def test_exact_ce_match_is_the_default_and_leaves_fractional_ev_spectra_unmatche
               "--out-dir", str(out))
 
     sims = pd.read_csv(out / "similarities.tsv", sep="\t")
-    assert sims.ev.tolist() == [9.6]  # the only labeled eV that rounds to an Energy level
+    assert sims.ev.tolist() == [9.6]  # rounds to 10 eV, the only labeled eV that rounds to an Energy level
     assert "matched_ev" not in sims.columns
     assert len(ce_xlabels) == 2 and not any("Energy level" in x for fig in ce_xlabels for x in fig)

@@ -6,11 +6,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-pytest.importorskip("matchms")
+pytest.importorskip("matplotlib")
 pytest.importorskip("seaborn")
-pytest.importorskip("statsmodels")
 
-COMPARE = Path(__file__).parents[1] / "eval_msnlib" / "compare.py"
+EVAL_DIR = Path(__file__).parents[1] / "eval_msnlib"
+COMPARE = EVAL_DIR / "compare.py"
 PLOTS = ["01_distribution.png", "02_scatter.png", "03_by_nce_and_precursor_mz.png", "04_mean_difference_heatmap.png"]
 
 
@@ -39,6 +39,7 @@ def _write_tables(glacier_path: Path, cfmid_path: Path):
 
 def _compare(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", [str(COMPARE), *args])
+    monkeypatch.syspath_prepend(str(EVAL_DIR))  # run as a script, compare.py imports its sibling shared.py
     runpy.run_path(str(COMPARE), run_name="__main__")
 
 
