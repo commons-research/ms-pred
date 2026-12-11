@@ -1,9 +1,16 @@
-"""Score GLACIER predictions against MSnLib spectra and plot entropy similarity and modified cosine.
+"""Score a model's predictions against MSnLib spectra and plot entropy similarity and modified cosine.
 
 Runs in the project env (for ms_pred.common.PredSpecDB) with NumPy 2 overlaid, which matchms 1.0.0
 requires; torch warns "Failed to initialize NumPy" on import, harmless here since no tensors are used:
   uv run --extra cpu --with matchms==1.0.0 --with matplotlib --with seaborn \
-      --with statsmodels python eval_msnlib/evaluate.py
+      --with statsmodels python eval_msnlib/evaluate.py [options]
+
+Options:
+  --subset-dir DIR   subset made by prepare_subset.py (spectra.parquet); default eval_msnlib/subset_500.
+  --model {glacier,cfmid}
+                     model that made the predictions, named in plot titles; default glacier.
+  --preds FILE       prediction HDF5 (PredSpecDB); default <subset-dir>/preds/preds.hdf5.
+  --out-dir DIR      where similarities.tsv, summary.txt and plots/ go; default <subset-dir>.
 
 Metrics per MSnLib spectrum (prediction matched by molecule and rounded eV):
   entropy_sim         Li et al. 2021 spectral entropy similarity, matchms 1.0.0 Entropy with its
@@ -38,6 +45,7 @@ METRICS = {
     "entropy_sim": ("entropy similarity", "entropy_sim_binned", "binned entropy (0.1 Da, unweighted, ms-pred convention)"),
     "modified_cosine": ("modified cosine (matchms 1.0.0)", "entropy_sim", "entropy similarity (matchms 1.0.0)"),
 }
+MODEL_NAMES = {"glacier": "GLACIER", "cfmid": "CFM-ID"}
 
 
 def load_preds(h5_path):
@@ -132,11 +140,11 @@ def cat_box(df, m, ax, col, label, order=None):
     dist_plot(ax, groups, df[m], order, label)
 
 
-def plot(df, out, m):
+def plot(df, out, m, model):
     name, cmp, cmp_label = METRICS[m]
     out.mkdir(parents=True, exist_ok=True)
     sns.set_theme(style="whitegrid")
-    title = f"GLACIER vs MSnLib [M+H]+ SINGLE_BEST_SCAN, not in MassSpecGym ({df.mol_id.nunique()} mols, {len(df)} spectra)"
+    title = f"{model} vs MSnLib [M+H]+ SINGLE_BEST_SCAN, not in MassSpecGym ({df.mol_id.nunique()} mols, {len(df)} spectra)"
 
     fig, axes = plt.subplots(1, 3, figsize=(17, 4.5))
     sns.histplot(df[m], bins=40, ax=axes[0])
@@ -207,19 +215,24 @@ def summarize(df):
 
 def main(args):
     sub = Path(args.subset_dir)
+    out = Path(args.out_dir) if args.out_dir else sub
+    out.mkdir(parents=True, exist_ok=True)
     spectra = pd.read_parquet(sub / "spectra.parquet")
-    preds = load_preds(sub / "preds" / "preds.hdf5")
+    preds = load_preds(Path(args.preds) if args.preds else sub / "preds" / "preds.hdf5")
     df = score(spectra, preds)
     print(f"matched {len(df)}/{len(spectra)} spectra to predictions")
-    df.to_csv(sub / "similarities.tsv", sep="\t", index=False)
+    df.to_csv(out / "similarities.tsv", sep="\t", index=False)
     for m in METRICS:
-        plot(df, sub / "plots" / m, m)
+        plot(df, out / "plots" / m, m, MODEL_NAMES[args.model])
     summary = summarize(df)
-    (sub / "summary.txt").write_text(summary + "\n")
+    (out / "summary.txt").write_text(summary + "\n")
     print(summary)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--subset-dir", default="eval_msnlib/subset_500")
+    p.add_argument("--model", choices=MODEL_NAMES, default="glacier")
+    p.add_argument("--preds", help="default: <subset-dir>/preds/preds.hdf5")
+    p.add_argument("--out-dir", help="default: <subset-dir>")
     main(p.parse_args())
