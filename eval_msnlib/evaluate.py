@@ -39,6 +39,8 @@ import seaborn as sns
 from ms_pred.common import PredSpecDB
 
 NUM_BINS, UPPER = 15000, 1500
+MZ_BINS = [100, 200, 250, 300, 350, 400, 450, 500, 600, 2000]  # precursor m/z bins of the violins
+HEATMAP_MZ_BINS = [100, 250, 350, 450, 2000]  # coarser bins of the m/z x NCE heatmap
 MOD_COS = ModifiedCosine()
 ENTROPY = Entropy()
 METRICS = {
@@ -165,12 +167,12 @@ def plot(df, out, m, model):
     axes[0].scatter(df.precursor_mz, df[m], s=6, alpha=0.4)
     sns.regplot(data=df, x="precursor_mz", y=m, lowess=True, scatter=False, ax=axes[0], color="r")
     axes[0].set_xlabel("precursor m/z ([M+H]+)"); axes[0].set_title(f"{name} vs ion mass")
-    binned_box(df, m, axes[1], "precursor_mz", [100, 200, 250, 300, 350, 400, 450, 500, 600, 2000], "precursor m/z")
+    binned_box(df, m, axes[1], "precursor_mz", MZ_BINS, "precursor m/z")
     fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "02_vs_precursor_mz.png", dpi=150); plt.close(fig)
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     cat_box(df, m, axes[0], "nce", "collision energy (MSnLib NCE)")
-    piv = df.assign(mz_bin=pd.cut(df.precursor_mz, [100, 250, 350, 450, 2000])).pivot_table(
+    piv = df.assign(mz_bin=pd.cut(df.precursor_mz, HEATMAP_MZ_BINS)).pivot_table(
         index="mz_bin", columns="nce", values=m, aggfunc="mean", observed=True)
     sns.heatmap(piv, annot=True, fmt=".2f", cmap="viridis", ax=axes[1], vmin=0, vmax=1)
     axes[1].set_title(f"mean {name} by m/z bin x NCE")
