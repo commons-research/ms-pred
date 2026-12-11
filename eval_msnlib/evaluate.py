@@ -11,8 +11,20 @@ Options:
                      model that made the predictions, named in plot titles; default glacier.
   --preds FILE       prediction HDF5 (PredSpecDB); default <subset-dir>/preds/preds.hdf5.
   --out-dir DIR      where similarities.tsv, summary.txt and plots/ go; default <subset-dir>.
+  --ce-match {exact,nearest}
+                     CE matching, pairing each MSnLib spectrum with a prediction of its molecule;
+                     default exact.
+                       exact    the prediction at the spectrum's eV rounded to a whole number. Used
+                                for GLACIER, which is asked to predict at each spectrum's rounded eV.
+                       nearest  the prediction closest in eV, ties going to the lower collision
+                                energy; one prediction may serve several spectra. Used for CFM-ID,
+                                which predicts only at its Energy levels (10, 20, 40 eV), so exact
+                                would leave most fractional-eV MSnLib spectra unmatched. Same
+                                convention as the nearest matcher of analysis/spec_pred_eval.py.
+                                Adds the matched Energy level as column matched_ev of
+                                similarities.tsv and a panel by it to 03_vs_collision_energy.png.
 
-Metrics per MSnLib spectrum (prediction matched by molecule and rounded eV):
+Metrics per MSnLib spectrum (prediction matched by molecule and collision energy, see --ce-match):
   entropy_sim         Li et al. 2021 spectral entropy similarity, matchms 1.0.0 Entropy with its
                       defaults (intensity weighting, 0.01 Da tolerance, peaks <1% of base peak and
                       within 1.6 Da of the precursor removed); precursors as for modified_cosine.
@@ -49,17 +61,29 @@ MODEL_NAMES = {"glacier": "GLACIER", "cfmid": "CFM-ID"}
 
 
 def load_preds(h5_path):
-    """{(mol_id, rounded eV): (n, 2) [m/z, intensity]} for every predicted spectrum."""
+    """{mol_id: {eV: (n, 2) [m/z, intensity]}} for every predicted spectrum."""
     preds = {}
     db = PredSpecDB(h5_path, mode="r")
     try:
         for name, _remark, cms in db.get_all_specs(ignore_keys=("frags",)):
             for spec in cms.values():
-                ev = round(float(spec.collision_energy))
-                preds[(name.removeprefix("pred_"), ev)] = spec.spec.astype(np.float32)
+                preds.setdefault(name.removeprefix("pred_"), {})[float(spec.collision_energy)] = spec.spec.astype(np.float32)
     finally:
         db.close()
     return preds
+
+
+def match_exact(ev, predicted_evs):
+    """The predicted eV equal to ev once both are rounded to whole eV, or None."""
+    return next((p for p in reversed(predicted_evs) if round(p) == round(ev)), None)
+
+
+def match_nearest(ev, predicted_evs):
+    """The predicted eV closest to ev, ties going to the lower one (analysis/spec_pred_eval.py convention)."""
+    return min(predicted_evs, key=lambda p: (abs(p - ev), p))
+
+
+CE_MATCHERS = {"exact": match_exact, "nearest": match_nearest}
 
 
 def parse_peaks(mzs, intens):
@@ -87,12 +111,14 @@ def spectral_entropy(p):
     return float(-np.sum(q * np.log(q)))
 
 
-def score(spectra, preds):
+def score(spectra, preds, ce_match="exact"):
     rows = []
     for r in spectra.itertuples():
-        pred = preds.get((r.mol_id, round(r.ev)))
-        if pred is None:
+        by_ev = preds.get(r.mol_id)
+        matched_ev = CE_MATCHERS[ce_match](r.ev, list(by_ev)) if by_ev else None
+        if matched_ev is None:
             continue
+        pred = by_ev[matched_ev]
         pred = pred[pred[:, 1] > 0]
         pred = pred[np.argsort(pred[:, 0])]  # stored by intensity; matchms needs ascending m/z
         true = parse_peaks(r.mzs, r.intensities)
@@ -101,6 +127,7 @@ def score(spectra, preds):
         true_spec = Spectrum(mz=true[:, 0].astype(float), intensities=true[:, 1].astype(float), metadata={"precursor_mz": r.precursor_mz})
         rows.append({
             "identifier": r.identifier,
+            **({"matched_ev": matched_ev} if ce_match == "nearest" else {}),
             "entropy_sim": float(ENTROPY.pair(pred_spec, true_spec)),
             "entropy_sim_binned": binned_entropy_sim(pred, true),
             "modified_cosine": float(MOD_COS.pair(pred_spec, true_spec)["score"]),
@@ -168,7 +195,8 @@ def plot(df, out, m, model):
     binned_box(df, m, axes[1], "precursor_mz", [100, 200, 250, 300, 350, 400, 450, 500, 600, 2000], "precursor m/z")
     fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "02_vs_precursor_mz.png", dpi=150); plt.close(fig)
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+    by_level = "matched_ev" in df
+    fig, axes = plt.subplots(1, 3 if by_level else 2, figsize=(18 if by_level else 12, 5))
     cat_box(df, m, axes[0], "nce", "collision energy (MSnLib NCE)")
     piv = df.assign(mz_bin=pd.cut(df.precursor_mz, [100, 250, 350, 450, 2000])).pivot_table(
         index="mz_bin", columns="nce", values=m, aggfunc="mean", observed=True)
@@ -176,6 +204,8 @@ def plot(df, out, m, model):
     axes[1].set_title(f"mean {name} by m/z bin x NCE")
     axes[1].set_ylabel("precursor m/z bin")
     axes[1].tick_params(axis="y", rotation=0)
+    if by_level:
+        cat_box(df, m, axes[2], "matched_ev", "matched Energy level (eV)")
     fig.suptitle(title); fig.tight_layout(); fig.savefig(out / "03_vs_collision_energy.png", dpi=150); plt.close(fig)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
@@ -219,7 +249,7 @@ def main(args):
     out.mkdir(parents=True, exist_ok=True)
     spectra = pd.read_parquet(sub / "spectra.parquet")
     preds = load_preds(Path(args.preds) if args.preds else sub / "preds" / "preds.hdf5")
-    df = score(spectra, preds)
+    df = score(spectra, preds, args.ce_match)
     print(f"matched {len(df)}/{len(spectra)} spectra to predictions")
     df.to_csv(out / "similarities.tsv", sep="\t", index=False)
     for m in METRICS:
@@ -235,4 +265,5 @@ if __name__ == "__main__":
     p.add_argument("--model", choices=MODEL_NAMES, default="glacier")
     p.add_argument("--preds", help="default: <subset-dir>/preds/preds.hdf5")
     p.add_argument("--out-dir", help="default: <subset-dir>")
+    p.add_argument("--ce-match", choices=CE_MATCHERS, default="exact")
     main(p.parse_args())
