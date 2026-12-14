@@ -237,6 +237,23 @@ It writes `data/spec_datasets/msnlib/` (`--dataset`, `--data-root`) with `labels
 - Molecules are identified by the first block of the InChIKey, with one representative SMILES each. The MCES split follows MassSpecGym: molecules with myopic MCES distance below 10 are single-linkage clustered, and clusters are assigned to train/val/test (about 80/10/10, `--seed`), so molecules in different folds are at least 10 apart. All spectra of a molecule are in one fold. The split uses GLACIER's `spec` / `Fold_0` format.
 - MCES is computed serially over all molecule pairs, which is slow on the full table.
 
+### MSnLib Evaluation
+
+`eval_msnlib/evaluate.py` scores a model's predictions on one fold (default `test`) of an MSnLib dataset, and `eval_msnlib/compare.py` compares GLACIER seeds with CFM-ID. Both run in the project environment with matchms, matplotlib, seaborn and statsmodels added (`uv run --extra cpu --with matchms==1.0.0 --with matplotlib --with seaborn --with statsmodels python eval_msnlib/evaluate.py ...`):
+
+```shell
+# one table per GLACIER seed (preds = ms-pred glacier predict --collision-energy-unit nce on the test fold) and CFM-ID
+python eval_msnlib/evaluate.py --dataset-dir data/spec_datasets/msnlib --split mces10 --fold test \
+    --preds results/seed0/preds.hdf5 --out-dir results/seed0/eval                      # --ce-match exact
+python eval_msnlib/evaluate.py --model cfmid --ce-match nearest --preds cfmid/preds.hdf5 --out-dir cfmid/eval
+python eval_msnlib/compare.py --glacier results/seed*/eval/similarities.tsv --cfmid cfmid/eval/similarities.tsv --out-dir comparison
+```
+
+- Collision energies are matched in NCE, without conversion: GLACIER predictions by exact NCE, CFM-ID predictions by the Energy level (10, 20 or 40 eV) numerically nearest the NCE.
+- The labels have no peaks, so the experimental peaks are read from the MSnLib MS2 table (`--ms2-table`, default `eval_msnlib/data/msnlib_ms2.parquet`) by spectrum identifier.
+- Metrics are entropy similarity and modified cosine per spectrum, with breakdowns by polarity, adduct, NCE and sub-library (`breakdowns/*.tsv` and `summary.txt`). `compare.py` reports mean ± sd over seeds on the spectra scored by CFM-ID and every seed.
+- The earlier `subset_500` benchmark still runs: pass `--subset-dir eval_msnlib/subset_500` to both scripts (or use `eval_msnlib/run_cfmid.sh`).
+
 ### SCARF Processing
 
 Data should then be assigned to subformulae files using
