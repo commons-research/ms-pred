@@ -230,11 +230,12 @@ Build a GLACIER dataset from the MSnLib MS2 table (`msnlib_ms2.parquet`, or a ta
 python data_scripts/create_msnlib_dataset.py eval_msnlib/data/msnlib_ms2.parquet
 ```
 
-It writes `data/spec_datasets/msnlib/` (`--dataset`, `--data-root`) with `labels.tsv`, `splits/mces10.tsv` (`--split-name`) and `filter_counts.tsv`, and prints the filter counts and the fold sizes. Existing labels or split require `--overwrite`.
+It writes `data/spec_datasets/msnlib/` (`--dataset`, `--data-root`) with `labels.tsv`, `splits/mces10.tsv` (`--split-name`), `filter_counts.tsv` and `mces10_fold_report.tsv`, and prints the filter counts and the fold report. Existing labels or split require `--overwrite`.
 
 - Kept spectra: `SINGLE_BEST_SCAN`, plus `SINGLE_SCAN` in sub-libraries without `SINGLE_BEST_SCAN`; chimeric-quality status `PASSED` only. `[M+FA]-` is stored as `[M+CHO2]-`; `[M-H2O]+` and `[M]-` are dropped.
 - `labels.tsv` has one row per spectrum keyed by the MSnLib identifier, with GLACIER's labels columns: `collision_energies` is the single NCE as recorded (not converted to eV) and `instrument` is `Orbitrap`. `polarity` and `sub_library` (MSnLib's `description`) are extra columns for evaluation breakdowns. `filter_counts.tsv` lists the spectra and molecules each filter removed.
-- Molecules are identified by the first block of the InChIKey, with one representative SMILES each. The MCES split follows MassSpecGym: molecules with myopic MCES distance below 10 are single-linkage clustered, and clusters are assigned to train/val/test (about 80/10/10, `--seed`), so molecules in different folds are at least 10 apart. All spectra of a molecule are in one fold. The split uses GLACIER's `spec` / `Fold_0` format.
+- Molecules are identified by the first block of the InChIKey, with one representative SMILES each. The MCES split follows MassSpecGym: molecules with myopic MCES distance below 10 are single-linkage clustered, and clusters are assigned to train/val/test as in MassSpecGym (seeded `StratifiedGroupKFold` over clusters, stratified on each molecule's adducts, polarity and number of NCEs; random validation and test clusters then move to train until molecule proportions approach 80/10/10; the largest cluster is always in train), so molecules in different folds are at least 10 apart. All spectra of a molecule are in one fold. The split uses GLACIER's `spec` / `Fold_0` format.
+- `mces10_fold_report.tsv` (also printed) lists molecules, spectra and clusters per fold with their shares, and the largest cluster's share of all molecules. When that cluster alone exceeds 80%, 80/10/10 is unreachable: train gets at least that share, and the report shows what was achieved.
 - MCES is computed serially over all molecule pairs, which is slow on the full table.
 
 ### MSnLib Evaluation
