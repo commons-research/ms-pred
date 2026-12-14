@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -16,6 +17,7 @@ pytest.importorskip("myopic_mces")
 pytest.importorskip("pulp")
 from rdkit import Chem  # noqa: E402
 
+from ms_pred import common  # noqa: E402
 from ms_pred.common.mces_utils import load_mces_solver  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / "data_scripts" / "create_msnlib_dataset.py"
@@ -51,7 +53,7 @@ def build_rows():
         ident = f"MSnLibID{len(rows) + 1:07d}"
         smiles = MOLECULES[mol]
         rows.append(dict(
-            identifier=ident, mzs="50.0,60.5,100.25", intensities="0.5,1.0,0.25", smiles=smiles,
+            identifier=ident, mzs=f"{50 + len(rows)}.0,60.5,100.25", intensities=f"0.5,1.0,0.{len(rows) + 10}", smiles=smiles,
             inchikey=inchikey(smiles), formula="C1", precursor_mz=100.5, adduct=adduct,
             instrument_type="Orbitrap", source_instrument="Orbitrap ID-X", collision_energy=nce,
             ionmode="positive" if adduct.endswith("+") else "negative", charge=1, mslevel=2,
@@ -134,6 +136,29 @@ def test_labels_carry_polarity_and_sub_library(build, labels):
         assert by_spec.loc[spec, "polarity"] == sources[spec]["ionmode"]
         assert by_spec.loc[spec, "sub_library"] == sources[spec]["description"]
     assert {"spec", "smiles", "ionization", "collision_energies", "instrument"} <= set(labels.columns)
+
+
+def test_spec_files_hold_one_ms_entry_per_label_that_parses_back_to_the_tables_peaks(build, labels):
+    sources = {row["identifier"]: row for row in build["rows"]}
+    spec_files = common.HDF5Dataset(build["dataset"] / "spec_files.hdf5")
+    try:
+        assert sorted(spec_files.get_all_names()) == sorted(f"{spec}.ms" for spec in labels["spec"])
+        for _, label in labels.iterrows():
+            source = sources[label["spec"]]
+            text = spec_files.read_str(f"{label['spec']}.ms")
+            meta, spectra = common.parse_spectra(text.split("\n"))
+            assert meta["compound"] == label["spec"]
+            assert meta["ionization"] == label["ionization"]
+            assert meta["smiles"] == label["smiles"]
+            assert float(meta["parentmass"]) == source["precursor_mz"]
+            assert f">collision {source['collision_energy']} eV" in text  # the NCE as recorded
+            ((ce, spectrum),) = spectra.items()
+            assert ce == f"{float(source['collision_energy']):.0f}"
+            expected = np.column_stack([[float(v) for v in source["mzs"].split(",")],
+                                        [float(v) for v in source["intensities"].split(",")]])
+            np.testing.assert_array_equal(spectrum.spec, expected)
+    finally:
+        spec_files.close()
 
 
 def test_split_uses_glacier_format_and_covers_every_label(build, labels, folds):

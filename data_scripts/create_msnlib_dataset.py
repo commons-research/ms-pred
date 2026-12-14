@@ -5,9 +5,14 @@ Writes ``<data-root>/<dataset>/`` with
 
 * ``labels.tsv``: one row per kept spectrum, keyed by the MSnLib identifier, in GLACIER's labels
   columns plus ``polarity`` and ``sub_library`` for evaluation breakdowns;
+* ``spec_files.hdf5``: one ``<spec>.ms`` text entry per label row (peaks as in the table, ``>collision <NCE> eV``
+  with the NCE as recorded), in the format MAGMA reads (``run_magma.py --spectra-dir``);
 * ``splits/<split-name>.tsv``: the MCES split in GLACIER's ``spec`` / ``Fold_0`` format;
 * ``filter_counts.tsv``: spectra and molecules each filter removed;
 * ``<split-name>_fold_report.tsv``: molecules, spectra and clusters per fold, and the largest cluster's share.
+
+``labels.tsv``, ``filter_counts.tsv`` and ``spec_files.hdf5`` are written before the MCES step, so MAGMA can
+start while it runs; the split and the fold report are written last.
 
 Spectrum filters: ``SINGLE_BEST_SCAN`` spectra, plus ``SINGLE_SCAN`` ones in sub-libraries
 (``description``) that have no ``SINGLE_BEST_SCAN``; chimeric-quality status ``PASSED`` only;
@@ -23,8 +28,10 @@ are separate functions so either can be replaced.
 MCES scales to the full library by splitting the upper triangle of molecule pairs into blocks (pairs
 between two chunks of ``--block-size`` molecules), computed by ``--workers`` processes. Every finished
 block is written atomically to ``<dataset>/mces_blocks/`` with the sparse list of its pairs closer than
-the threshold; a rerun skips the blocks already there (and refuses them if the molecules, block size,
-threshold or time limit changed, unless ``--overwrite`` discards them). ``--sample-pairs N`` only times
+the threshold. An interrupted build resumes by rerunning the same command: the early outputs are written
+again identically and the blocks already there are skipped (they are refused if the molecules, block size,
+threshold or time limit changed, unless ``--overwrite`` discards them). A rerun is refused only once the
+split exists; ``--overwrite`` then rebuilds it from the kept blocks. ``--sample-pairs N`` only times
 N random pairs and prints the pairs per second and the extrapolated wall time of the full run; it writes
 nothing.
 
@@ -65,7 +72,7 @@ def get_args(argv=None):
     parser.add_argument("--split-name", default=f"mces{MCES_THRESHOLD}", help="Split file name, without .tsv.")
     parser.add_argument("--seed", type=int, default=0, help="Seed of the cluster-to-fold assignment.")
     parser.add_argument("--overwrite", action="store_true",
-                        help="Replace an existing dataset's labels and split, and discard persisted MCES blocks "
+                        help="Rebuild a dataset whose split already exists, and discard persisted MCES blocks "
                              "computed for other molecules or settings. Blocks of the same input are kept.")
     parser.add_argument("--workers", type=int, default=available_cores(),
                         help="MCES worker processes (default: all cores available to this process).")
@@ -509,13 +516,53 @@ def build_labels(kept: pd.DataFrame) -> pd.DataFrame:
     })
 
 
+def spectrum_text(label, mzs, intensities, nce) -> str:
+    """One spectrum in the repository's ``.ms`` text format (as ``create_msg_simulation_dataset.py`` writes it).
+
+    ``mzs`` and ``intensities`` are the table's comma-separated strings; the collision energy is the NCE as
+    recorded, in the ``>collision <nce> eV`` header MAGMA reads.
+    """
+    mzs = [float(v) for v in str(mzs).split(",")]
+    intensities = [float(v) for v in str(intensities).split(",")]
+    if len(mzs) != len(intensities) or not mzs:
+        raise ValueError(f"Invalid peak array lengths for {label.spec}")
+    if not all(math.isfinite(v) and v >= 0 for v in mzs + intensities):
+        raise ValueError(f"Nonfinite or negative peaks for {label.spec}")
+    metadata = {
+        "compound": label.spec, "formula": label.formula, "parentmass": label.precursor,
+        "ionization": label.ionization, "InChiKey": label.inchikey, "smiles": label.smiles,
+        "instrumentation": label.instrument,
+    }
+    header = "\n".join(f"#{key} {value}" for key, value in metadata.items())
+    peaks = "\n".join(f"{mz} {intensity}" for mz, intensity in zip(mzs, intensities))
+    return f"{header}\n\n>collision {str(nce).strip()} eV\n{peaks}\n"
+
+
+def write_spec_files(path: Path, labels: pd.DataFrame, kept: pd.DataFrame):
+    """Write ``<spec>.ms`` text entries, one per label row, in the HDF5 layout MAGMA and the other builders read."""
+    import h5py
+
+    with h5py.File(path, "w") as h5:
+        for label, mzs, intensities, nce in zip(labels.itertuples(index=False), kept["mzs"], kept["intensities"],
+                                                kept["collision_energy"]):
+            dataset = h5.create_dataset(f"{label.spec}.ms", (1,), dtype=h5py.string_dtype("utf-8"))
+            dataset[0] = spectrum_text(label, mzs, intensities, nce)
+
+
+def write_atomically(path: Path, write):
+    """``write(partial_path)`` then move the result to ``path``: readers see the old or the new file, never half."""
+    partial = path.with_name(f".{path.name}.partial")
+    write(partial)
+    os.replace(partial, path)
+
+
 def main(argv=None):
     args = get_args(argv)
     out = args.data_root / args.dataset
     labels_path = out / "labels.tsv"
     split_path = out / "splits" / f"{args.split_name}.tsv"
-    if not args.overwrite and (labels_path.exists() or split_path.exists()):
-        raise SystemExit(f"{out} already has labels or this split; pass --overwrite to replace them.")
+    if not args.overwrite and split_path.exists():
+        raise SystemExit(f"{split_path} already exists; pass --overwrite to rebuild it.")
 
     kept, counts = filter_spectra(read_table(args.ms2_table))
     labels = build_labels(kept)
@@ -526,6 +573,15 @@ def main(argv=None):
         sample_mces(molecules["smiles"].tolist(), args.sample_pairs, args.workers, args.seed,
                     time_limit=args.pair_time_limit)
         return
+
+    # Everything the MCES split does not need is written first, so MAGMA can start while MCES runs. A rerun of an
+    # interrupted build writes these again, identically.
+    out.mkdir(parents=True, exist_ok=True)
+    write_atomically(labels_path, lambda path: labels.to_csv(path, sep="\t", index=False))
+    write_atomically(out / "filter_counts.tsv", lambda path: counts.to_csv(path, sep="\t", index=False))
+    write_atomically(out / "spec_files.hdf5", lambda path: write_spec_files(path, labels, kept))
+    print(f"Wrote {labels_path}, {out / 'filter_counts.tsv'} and {out / 'spec_files.hdf5'}", flush=True)
+
     pairs = mces_close_pairs(molecules["smiles"].tolist(), out / BLOCKS_DIRNAME, workers=args.workers,
                              block_size=args.block_size, time_limit=args.pair_time_limit,
                              discard_stale=args.overwrite)
@@ -538,17 +594,15 @@ def main(argv=None):
     split = pd.DataFrame({"spec": labels["spec"], "Fold_0": labels["inchikey"].map(molecule_fold)})
 
     (out / "splits").mkdir(parents=True, exist_ok=True)
-    labels.to_csv(labels_path, sep="\t", index=False)
-    split.to_csv(split_path, sep="\t", index=False)
-    counts.to_csv(out / "filter_counts.tsv", sep="\t", index=False)
+    write_atomically(split_path, lambda path: split.to_csv(path, sep="\t", index=False))
     report_path = out / f"{args.split_name}_fold_report.tsv"
-    report.to_csv(report_path, sep="\t", index=False)
+    write_atomically(report_path, lambda path: report.to_csv(path, sep="\t", index=False))
 
     print(counts.to_string(index=False))
     print(f"{len(molecules)} molecules in {report.loc[report['fold'] == 'all', 'clusters'].item()} MCES clusters "
           f"(distance < {MCES_THRESHOLD}); largest cluster {report['largest_cluster_share'].iloc[0]:.1%} of molecules")
     print(report.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
-    print(f"Wrote {labels_path}, {split_path}, {out / 'filter_counts.tsv'} and {report_path}")
+    print(f"Wrote {split_path} and {report_path}")
 
 
 if __name__ == "__main__":
