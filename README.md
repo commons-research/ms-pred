@@ -240,6 +240,23 @@ It writes `data/spec_datasets/msnlib/` (`--dataset`, `--data-root`) with `labels
 - `--pair-time-limit SECONDS` (default 60, 0 disables) bounds the solver time of one pair so that a pathological pair cannot hang a block. A pair that hits it is kept as a close pair (it can only merge clusters, so the guarantee that molecules in different folds are at least 10 apart still holds); their number is printed. Only the `COIN_CMD` and `CPLEX_PY` pulp solvers support a time limit.
 - `--sample-pairs N` times N random pairs on the requested workers and prints pairs per second, the cores used and the extrapolated wall time of the full pair count, then exits without writing anything. Run it before the full build: on the 46k MSnLib molecules (about 1.1×10⁹ pairs) it estimated about 31 hours on 64 cores. `pip install "myopic_mces[cpp]"` (it pins another RDKit) enables myopic MCES's C++ lower bounds, which the builder uses when present; it cut the estimate to about 22 hours.
 
+### MSnLib Evaluation
+
+`eval_msnlib/evaluate.py` scores a model's predictions on one fold (default `test`) of an MSnLib dataset, and `eval_msnlib/compare.py` compares GLACIER seeds with CFM-ID. Both run in the project environment with matchms, matplotlib, seaborn and statsmodels added (`uv run --extra cpu --with matchms==1.0.0 --with matplotlib --with seaborn --with statsmodels python eval_msnlib/evaluate.py ...`):
+
+```shell
+# one table per GLACIER seed (preds = ms-pred glacier predict --collision-energy-unit nce on the test fold) and CFM-ID
+python eval_msnlib/evaluate.py --dataset-dir data/spec_datasets/msnlib --split mces10 --fold test \
+    --preds results/seed0/preds.hdf5 --out-dir results/seed0/eval                      # --ce-match exact
+python eval_msnlib/evaluate.py --model cfmid --ce-match nearest --preds cfmid/preds.hdf5 --out-dir cfmid/eval
+python eval_msnlib/compare.py --glacier results/seed*/eval/similarities.tsv --cfmid cfmid/eval/similarities.tsv --out-dir comparison
+```
+
+- Collision energies are matched in NCE, without conversion: GLACIER predictions by exact NCE, CFM-ID predictions by the Energy level (10, 20 or 40 eV) numerically nearest the NCE.
+- The labels have no peaks, so the experimental peaks are read from the MSnLib MS2 table (`--ms2-table`, default `eval_msnlib/data/msnlib_ms2.parquet`) by spectrum identifier.
+- Metrics are entropy similarity and modified cosine per spectrum, with breakdowns by polarity, adduct, NCE and sub-library (`breakdowns/*.tsv` and `summary.txt`). `compare.py` reports mean ± sd over seeds on the spectra scored by CFM-ID and every seed.
+- The earlier `subset_500` benchmark still runs: pass `--subset-dir eval_msnlib/subset_500` to both scripts (or use `eval_msnlib/run_cfmid.sh`).
+
 ### SCARF Processing
 
 Data should then be assigned to subformulae files using
