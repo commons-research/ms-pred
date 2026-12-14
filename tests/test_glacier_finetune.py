@@ -211,3 +211,42 @@ def test_retrieve_scores_only_the_requested_distance(tmp_path, finetuned):
     assert result.exit_code == 0, result.output
     assert (save_dir / "rerank_eval_cos.yaml").is_file()
     assert not (save_dir / "rerank_eval_entropy.yaml").exists()
+
+
+def test_finetune_run_config_declares_the_conditions_inherited_from_the_checkpoint(pretrained_nce, finetuned_nce):
+    config = yaml.safe_load((finetuned_nce.parent / "config.yaml").read_text())
+    saved = torch.load(pretrained_nce, map_location="cpu", weights_only=False)["training_metadata"]
+    assert config["collision_energy_unit"] == "nce"
+    assert config["supported_adducts"] == saved["supported_adducts"] == ["[M+H]+"]
+    assert config["supported_instruments"] == saved["supported_instruments"]
+
+
+def test_finetune_run_config_round_trips_through_config(tmp_path, pretrained_nce, finetuned_nce):
+    result = finetune(tmp_path, "--config", str(finetuned_nce.parent / "config.yaml"), "--fast-dev-run")
+    assert result.exit_code == 0, result.output
+    config = yaml.safe_load((run_dir(tmp_path) / "config.yaml").read_text())
+    assert config["collision_energy_unit"] == "nce"
+
+
+@pytest.mark.parametrize("key,value", [("collision_energy_unit", "ev"), ("supported_adducts", ["[M+Na]+"]),
+                                       ("supported_instruments", ["QTOF"])])
+def test_finetune_config_conditions_that_differ_from_the_checkpoint_are_rejected(
+        tmp_path, pretrained_nce, finetuned_nce, key, value):
+    config = yaml.safe_load((finetuned_nce.parent / "config.yaml").read_text())
+    config[key] = value
+    path = tmp_path / "finetune.yaml"
+    path.write_text(yaml.safe_dump(config))
+    result = finetune(tmp_path, "--config", str(path), "--fast-dev-run")
+    assert result.exit_code == 2
+    assert key in result.output and "checkpoint" in result.output
+    assert not run_dir(tmp_path).exists()
+
+
+def test_finetune_config_conditions_equal_to_a_checkpoint_declaring_no_unit_are_accepted_as_ev(
+        tmp_path, pretrained_without_unit):
+    path = tmp_path / "finetune.yaml"
+    path.write_text(yaml.safe_dump({"checkpoint": str(pretrained_without_unit), "collision_energy_unit": "ev"}))
+    result = finetune(tmp_path, "--config", str(path), "--fast-dev-run")
+    assert result.exit_code == 0, result.output
+    config = yaml.safe_load((run_dir(tmp_path) / "config.yaml").read_text())
+    assert config["collision_energy_unit"] == "ev"

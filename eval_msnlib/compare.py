@@ -32,12 +32,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import seaborn as sns
-from shared import METRICS, MODEL_NAMES, MZ_BINS, mz_nce_pivot, plt, save_figure
+from shared import BREAKDOWN_GROUPS, GROUP_PANELS, METRICS, MODEL_NAMES, MZ_BINS, mz_nce_pivot, plt, save_figure
 
 GLACIER, CFMID = MODEL_NAMES["glacier"], MODEL_NAMES["cfmid"]
 KEYS = ["identifier", "mol_id", "precursor_mz", "nce"]
-GROUPS = ["polarity", "adduct", "nce", "sub_library"]  # breakdowns, those a table has
-GROUP_PANELS = [("polarity", "polarity"), ("adduct", "adduct"), ("sub_library", "MSnLib sub-library")]
 
 
 def join(glacier_seeds, cfmid):
@@ -48,7 +46,7 @@ def join(glacier_seeds, cfmid):
     """
     shared = set(cfmid.identifier).intersection(*(set(t.identifier) for t in glacier_seeds))
     first = glacier_seeds[0]
-    df = first[first.identifier.isin(shared)][KEYS + [c for c in GROUPS if c in first and c not in KEYS]]
+    df = first[first.identifier.isin(shared)][KEYS + [c for c in BREAKDOWN_GROUPS if c in first and c not in KEYS]]
     df = df.reset_index(drop=True)
     seed_scores = {m: pd.DataFrame({i: t.set_index("identifier").loc[df.identifier, m].to_numpy()
                                     for i, t in enumerate(glacier_seeds)}) for m in METRICS}
@@ -66,7 +64,7 @@ def win_tie_loss(df, m):
 
 
 def long_form(df, m):
-    keys = [c for c in df if c in KEYS + GROUPS]
+    keys = [c for c in df if c in KEYS + BREAKDOWN_GROUPS]
     return pd.concat([df[keys].assign(model=name, score=df[f"{m}_{name}"]) for name in (GLACIER, CFMID)],
                      ignore_index=True)
 
@@ -194,7 +192,7 @@ def main(args):
     out.mkdir(parents=True, exist_ok=True)
     for m in METRICS:
         plot(df, out / m, m, len(glacier_seeds))
-    tables = {col: breakdown(df, seed_scores, col) for col in GROUPS if col in df}
+    tables = {col: breakdown(df, seed_scores, col) for col in BREAKDOWN_GROUPS if col in df}
     (out / "breakdowns").mkdir(exist_ok=True)
     for col, table in tables.items():
         table.to_csv(out / "breakdowns" / f"{col}.tsv", sep="\t")

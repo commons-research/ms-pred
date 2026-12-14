@@ -66,6 +66,8 @@ Metrics per MSnLib spectrum (prediction matched by collision energy, see --ce-ma
 """
 import argparse
 from collections import namedtuple
+from dataclasses import dataclass
+from typing import Callable
 from pathlib import Path
 
 from matchms import Spectrum
@@ -74,27 +76,18 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from ms_pred.common import PredSpecDB, formula_mass, ion2mass, parse_label_collision_energies
-from shared import METRICS, MODEL_NAMES, MZ_BINS, mz_nce_pivot, plt, save_figure
+from shared import (BREAKDOWN_GROUPS, GROUP_PANELS, METRICS, MODEL_NAMES, MZ_BINS, mz_nce_pivot, plt,
+                    save_figure)
 
 NUM_BINS, UPPER = 15000, 1500
 MOD_COS = ModifiedCosine()
 ENTROPY = Entropy()
-# What a collision energy is in each input: eV for the subset, NCE for a dataset.
-# x label of the matched collision energy panel, by (unit, model): only CFM-ID's predictions are at Energy levels (GLOSSARY.md)
-MATCHED_CE_LABELS = {
-    ("ev", "glacier"): "matched predicted collision energy (eV)", ("ev", "cfmid"): "matched Energy level (eV)",
-    ("nce", "glacier"): "matched predicted NCE", ("nce", "cfmid"): "matched Energy level (eV, compared with the NCE)",
+SCATTER_LABELS = {  # figure 05: column -> x label, those a table has
+    "max_tanimoto_msg": "max Tanimoto to MassSpecGym (Morgan r2)",
+    "n_true_peaks": "experimental peaks (after 1% noise cleaning)",
+    "true_spectral_entropy": "spectral entropy of experimental spectrum",
+    "heavy_atoms": "heavy atoms",
 }
-MATCHED_COLUMNS = {"ev": "matched_ev", "nce": "matched_ce"}  # not matched_nce: CFM-ID's Energy levels are eV
-# Figure 04: file name and spectrum metadata panels (column, x label), by unit.
-METADATA_PANELS = {
-    "ev": ("04_vs_instrument_library_quality.png", [
-        ("source_instrument", "instrument (MSnLib source_instrument)"), ("description", "MSnLib sub-library"),
-        ("quality_chimeric", "MSnLib chimeric flag")]),
-    "nce": ("04_vs_polarity_adduct_sub_library.png", [
-        ("polarity", "polarity"), ("adduct", "adduct"), ("sub_library", "MSnLib sub-library")]),
-}
-BREAKDOWNS = ["polarity", "adduct", "nce", "sub_library"]  # dataset breakdown tables
 SPEARMAN_COLUMNS = ["precursor_mz", "nce", "ev", "max_tanimoto_msg", "n_true_peaks", "true_spectral_entropy",
                     "heavy_atoms"]  # those a table has
 
@@ -130,10 +123,7 @@ def match_exact_nce(nce, predicted_nces):
 
 
 CeMatcher = namedtuple("CeMatcher", "match records_matched")
-CE_MATCHERS = {  # unit of the labeled collision energies -> --ce-match -> matcher
-    "ev": {"exact": CeMatcher(match_exact, False), "nearest": CeMatcher(match_nearest, True)},
-    "nce": {"exact": CeMatcher(match_exact_nce, False), "nearest": CeMatcher(match_nearest, True)},
-}
+CE_MATCH_CHOICES = ("exact", "nearest")  # --ce-match; every mode has a matcher for each
 
 
 def read_peaks(path, identifiers):
@@ -205,10 +195,10 @@ def spectral_entropy(p):
     return float(-np.sum(q * np.log(q)))
 
 
-def score(spectra, preds, unit, ce_match):
+def score(spectra, preds, mode, ce_match):
     """Metrics of each spectrum paired with a prediction: ``spectra`` columns pred_key (name of its predictions in
-    ``preds``) and ce (its collision energy, in ``unit``), see :func:`load_subset` and :func:`load_fold`."""
-    matcher = CE_MATCHERS[unit][ce_match]
+    ``preds``) and ce (its collision energy, in the unit of ``mode``), see :func:`load_subset` and :func:`load_fold`."""
+    matcher = mode.matchers[ce_match]
     rows = []
     for r in spectra.itertuples():
         by_ce = preds.get(r.pred_key)
@@ -224,7 +214,7 @@ def score(spectra, preds, unit, ce_match):
         true_spec = Spectrum(mz=true[:, 0].astype(float), intensities=true[:, 1].astype(float), metadata={"precursor_mz": r.precursor_mz})
         rows.append({
             "identifier": r.identifier,
-            **({MATCHED_COLUMNS[unit]: matched_ce} if matcher.records_matched else {}),
+            **({mode.matched_column: matched_ce} if matcher.records_matched else {}),
             "entropy_sim": float(ENTROPY.pair(pred_spec, true_spec)),
             "entropy_sim_binned": binned_entropy_sim(pred, true),
             "modified_cosine": float(MOD_COS.pair(pred_spec, true_spec)["score"]),
@@ -266,7 +256,7 @@ def cat_box(df, m, ax, col, label, order=None):
     dist_plot(ax, groups, df[m], order, label)
 
 
-def plot(df, out, m, model, unit, subject):
+def plot(df, out, m, model, mode, subject):
     name, cmp, cmp_label = METRICS[m]
     out.mkdir(parents=True, exist_ok=True)
     sns.set_theme(style="whitegrid")
@@ -290,11 +280,11 @@ def plot(df, out, m, model, unit, subject):
     fig, axes = plt.subplots(1, 2, figsize=(15, 5))
     axes[0].scatter(df.precursor_mz, df[m], s=6, alpha=0.4)
     sns.regplot(data=df, x="precursor_mz", y=m, lowess=True, scatter=False, ax=axes[0], color="r")
-    axes[0].set_xlabel("precursor m/z" + (" ([M+H]+)" if unit == "ev" else "")); axes[0].set_title(f"{name} vs ion mass")
+    axes[0].set_xlabel(mode.precursor_label); axes[0].set_title(f"{name} vs ion mass")
     binned_box(df, m, axes[1], "precursor_mz", MZ_BINS, "precursor m/z")
     save_figure(fig, out / "02_vs_precursor_mz.png", title)
 
-    matched = MATCHED_COLUMNS[unit]
+    matched = mode.matched_column
     by_level = matched in df
     fig, axes = plt.subplots(1, 3 if by_level else 2, figsize=(18 if by_level else 12, 5))
     cat_box(df, m, axes[0], "nce", "collision energy (MSnLib NCE)")
@@ -303,32 +293,26 @@ def plot(df, out, m, model, unit, subject):
     axes[1].set_ylabel("precursor m/z bin")
     axes[1].tick_params(axis="y", rotation=0)
     if by_level:
-        cat_box(df, m, axes[2], matched, MATCHED_CE_LABELS[unit, model])
+        cat_box(df, m, axes[2], matched, mode.matched_ce_labels[model])
     save_figure(fig, out / "03_vs_collision_energy.png", title)
 
-    file_name, panels = METADATA_PANELS[unit]
-    fig, axes = plt.subplots(1, len(panels), figsize=(18, 5))
-    for ax, (col, label) in zip(axes, panels):
+    fig, axes = plt.subplots(1, len(mode.metadata_panels), figsize=(18, 5))
+    for ax, (col, label) in zip(axes, mode.metadata_panels):
         cat_box(df, m, ax, col, label)
-    save_figure(fig, out / file_name, title)
+    save_figure(fig, out / mode.metadata_file, title)
 
-    scatters = [(col, label) for col, label in [
-        ("max_tanimoto_msg", "max Tanimoto to MassSpecGym (Morgan r2)"),
-        ("n_true_peaks", "experimental peaks (after 1% noise cleaning)"),
-        ("true_spectral_entropy", "spectral entropy of experimental spectrum"),
-        ("heavy_atoms", "heavy atoms"),
-    ] if col in df]
+    scatters = [(col, label) for col, label in SCATTER_LABELS.items() if col in df]
     rows = (len(scatters) + 1) // 2
     fig, axes = plt.subplots(rows, 2, figsize=(14, 5 * rows), squeeze=False)
     for ax in axes.flat[len(scatters):]:
         ax.set_axis_off()
     for ax, (col, label) in zip(axes.flat, scatters):
         ax.scatter(df[col], df[m], s=6, alpha=0.4)
+        if col == "n_true_peaks" and (df[col] > 0).all():
+            ax.set_xscale("log")
         sns.regplot(data=df, x=col, y=m, lowess=True, scatter=False, ax=ax, color="r")
         rho = df[[col, m]].corr(method="spearman").iloc[0, 1]
         ax.set_xlabel(label); ax.set_title(f"Spearman rho = {rho:.2f}")
-    if (df.n_true_peaks > 0).all():
-        axes.flat[scatters.index(("n_true_peaks", "experimental peaks (after 1% noise cleaning)"))].set_xscale("log")
     save_figure(fig, out / "05_vs_molecule_and_spectrum.png", title)
 
 
@@ -357,34 +341,73 @@ def summarize(df, tables):
     return "\n\n".join(lines)
 
 
+def subset_tables(scored, spectra):
+    return {col: scored.groupby(col)[list(METRICS)].agg(["count", "mean", "median"])
+            for col in ["nce", "description", "quality_chimeric", "source_instrument"]}
+
+
+def dataset_tables(scored, spectra):
+    return {col: breakdown(scored, spectra, col) for col in BREAKDOWN_GROUPS}
+
+
+@dataclass(frozen=True)
+class InputMode:
+    """What differs between the two inputs: the unit of their collision energies and how results are shown."""
+
+    matchers: dict  # --ce-match -> CeMatcher
+    matched_column: str  # column of similarities.tsv, and of the figure panel, holding the matched collision energy
+    matched_ce_labels: dict  # model -> x label of that panel; only CFM-ID's predictions are at Energy levels (GLOSSARY.md)
+    precursor_label: str
+    metadata_file: str  # figure 04: file name and (column, x label) panels
+    metadata_panels: list
+    tables: Callable  # (scored, spectra) -> {name: table} printed in summary.txt
+    writes_breakdowns: bool  # whether the tables are also written to breakdowns/<name>.tsv
+
+
+SUBSET_MODE = InputMode(  # eV
+    matchers={"exact": CeMatcher(match_exact, False), "nearest": CeMatcher(match_nearest, True)},
+    matched_column="matched_ev",
+    matched_ce_labels={"glacier": "matched predicted collision energy (eV)", "cfmid": "matched Energy level (eV)"},
+    precursor_label="precursor m/z ([M+H]+)",
+    metadata_file="04_vs_instrument_library_quality.png",
+    metadata_panels=[("source_instrument", "instrument (MSnLib source_instrument)"),
+                     ("description", "MSnLib sub-library"), ("quality_chimeric", "MSnLib chimeric flag")],
+    tables=subset_tables, writes_breakdowns=False)
+DATASET_MODE = InputMode(  # NCE
+    matchers={"exact": CeMatcher(match_exact_nce, False), "nearest": CeMatcher(match_nearest, True)},
+    matched_column="matched_ce",  # not matched_nce: CFM-ID's Energy levels are eV
+    matched_ce_labels={"glacier": "matched predicted NCE", "cfmid": "matched Energy level (eV, compared with the NCE)"},
+    precursor_label="precursor m/z",
+    metadata_file="04_vs_polarity_adduct_sub_library.png",
+    metadata_panels=GROUP_PANELS,
+    tables=dataset_tables, writes_breakdowns=True)
+
+
 def main(args):
     if args.subset_dir:
-        sub, unit = Path(args.subset_dir), "ev"
+        sub, mode = Path(args.subset_dir), SUBSET_MODE
         spectra = load_subset(sub)
         preds_path = Path(args.preds) if args.preds else sub / "preds" / "preds.hdf5"
         out = Path(args.out_dir) if args.out_dir else sub
         subject = "[M+H]+ SINGLE_BEST_SCAN, not in MassSpecGym"
     else:
-        dataset, unit = Path(args.dataset_dir), "nce"
+        dataset, mode = Path(args.dataset_dir), DATASET_MODE
         spectra = load_fold(dataset, args.split, args.fold, args.ms2_table)
         preds_path = Path(args.preds)
         out = Path(args.out_dir) if args.out_dir else preds_path.parent
         subject = f"{dataset.name} {args.split} {args.fold} fold"
     out.mkdir(parents=True, exist_ok=True)
     preds = load_preds(preds_path)
-    df = score(spectra, preds, unit, args.ce_match)
+    df = score(spectra, preds, mode, args.ce_match)
     print(f"matched {len(df)}/{len(spectra)} spectra to predictions")
     df.to_csv(out / "similarities.tsv", sep="\t", index=False)
-    if unit == "nce":
-        tables = {col: breakdown(df, spectra, col) for col in BREAKDOWNS}
+    tables = mode.tables(df, spectra)
+    if mode.writes_breakdowns:
         (out / "breakdowns").mkdir(exist_ok=True)
         for col, table in tables.items():
             table.to_csv(out / "breakdowns" / f"{col}.tsv", sep="\t")
-    else:
-        tables = {col: df.groupby(col)[list(METRICS)].agg(["count", "mean", "median"])
-                  for col in ["nce", "description", "quality_chimeric", "source_instrument"]}
     for m in METRICS:
-        plot(df, out / "plots" / m, m, args.model, unit, subject)
+        plot(df, out / "plots" / m, m, args.model, mode, subject)
     summary = summarize(df, tables)
     (out / "summary.txt").write_text(summary + "\n")
     print(summary)
@@ -401,7 +424,7 @@ def parse_args(argv=None):
     p.add_argument("--model", choices=MODEL_NAMES, default="glacier")
     p.add_argument("--preds", help="required with a dataset; default with a subset: <subset-dir>/preds/preds.hdf5")
     p.add_argument("--out-dir", help="default: the directory of --preds with a dataset, <subset-dir> with a subset")
-    p.add_argument("--ce-match", choices=CE_MATCHERS["ev"], default="exact")
+    p.add_argument("--ce-match", choices=CE_MATCH_CHOICES, default="exact")
     args = p.parse_args(argv)
     if args.subset_dir:
         if args.split or args.fold or args.ms2_table:

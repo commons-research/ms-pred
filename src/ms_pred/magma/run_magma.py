@@ -144,24 +144,26 @@ def greedy_prune(
     return output_hashes
 
 
-_last_engine = (None, None)  # (SMILES, its FragmentEngine, or the exception fragmenting it raised)
+_last_engine = (None, None, None)  # (SMILES, its FragmentEngine, the exception fragmenting it raised)
 
 
 def _fragment_engine(smiles: str):
-    """The fragmented ``FragmentEngine`` of ``smiles``, or the exception fragmenting it raised.
+    """The fragmented ``FragmentEngine`` of ``smiles``; raises what fragmenting it raised.
 
     Fragmenting dominates the cost of a spectrum and is the same for every spectrum of a molecule, so
-    the last molecule is kept: spectra of one molecule that run one after the other in a process
-    (``run_magma_augmentation`` sorts them by SMILES) share one fragmentation.
+    the last molecule is kept, a failure included: spectra of one molecule that run one after the other
+    in a process (``run_magma_augmentation`` sorts them by SMILES) share one fragmentation attempt.
     """
     global _last_engine
     if _last_engine[0] != smiles:
         try:
             fe = fragmentation.FragmentEngine(mol_str=smiles, **fragmentation.FRAGMENT_ENGINE_PARAMS)
             fe.generate_fragments()
-            _last_engine = (smiles, fe)
+            _last_engine = (smiles, fe, None)
         except Exception as e:
-            _last_engine = (smiles, e)
+            _last_engine = (smiles, None, e)
+    if _last_engine[2] is not None:
+        raise _last_engine[2]
     return _last_engine[1]
 
 
@@ -205,12 +207,13 @@ def magma_augmentation(
         return
 
     # Step 1 - Generate fragmentations inside fragmentation engine
-    fe = _fragment_engine(spectra_smiles)
-    if isinstance(fe, Exception):
+    try:
+        fe = _fragment_engine(spectra_smiles)
+    except Exception as e:
         if debug:
-            raise fe
+            raise
         print(f"Error with generating fragments for spec {spec_name_clean} "
-              f"(smiles={spectra_smiles}): {type(fe).__name__}: {fe}")
+              f"(smiles={spectra_smiles}): {type(e).__name__}: {e}")
         return
 
     # Step 2: Process spec and get comparison points
@@ -488,12 +491,16 @@ def run_magma_augmentation(
             magma_tree.hdf5, skipping the shards a previous run finished. ``PredSpecDB`` reads the shards
             as one database through the path magma_tree.hdf5.
     """
+    if shard_size < 0:
+        raise ValueError(f"--shard-size must not be negative, got {shard_size}.")
     logging.info("Create magma spectra files")
     output_dir = Path(output_dir)
     output_dir.mkdir(exist_ok=True)
     spectra_dir = Path(spectra_dir)
     spec_h5 = common.HDF5Dataset(spectra_dir)
     ms_files = spec_h5.get_all_names()
+    if debug:
+        ms_files = list(ms_files)[:10]
 
     # Read in spec to smiles
     df = pd.read_csv(spec_labels, sep="\t")
@@ -518,8 +525,6 @@ def run_magma_augmentation(
     # Spectra of one molecule next to each other share one fragmentation (see _fragment_engine); the order
     # is fixed by the labels, so the shards of a resumed run hold the same spectra.
     params.sort(key=lambda param: (spec_to_smiles.get(Path(param['spec_file']).stem) or "", param['spec_file']))
-    if debug:
-        params = params[:10]
 
     spec_h5.close()
 

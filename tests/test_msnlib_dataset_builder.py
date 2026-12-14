@@ -151,7 +151,7 @@ def test_spec_files_hold_one_ms_entry_per_label_that_parses_back_to_the_tables_p
             assert meta["ionization"] == label["ionization"]
             assert meta["smiles"] == label["smiles"]
             assert float(meta["parentmass"]) == source["precursor_mz"]
-            assert f">collision {source['collision_energy']} eV" in text  # the NCE as recorded
+            assert f">collision {source['collision_energy']} NCE" in text  # the NCE as recorded, not labelled eV
             ((ce, spectrum),) = spectra.items()
             assert ce == f"{float(source['collision_energy']):.0f}"
             expected = np.column_stack([[float(v) for v in source["mzs"].split(",")],

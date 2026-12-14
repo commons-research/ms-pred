@@ -5,6 +5,8 @@ from numbers import Integral
 from pathlib import Path
 import warnings
 
+from ms_pred.collision_energy_units import COLLISION_ENERGY_UNITS, DEFAULT_COLLISION_ENERGY_UNIT
+
 from . import chem_utils
 from .chem_utils import instrument2onehot_pos, ion2onehot_pos, onehot_pos2ion
 
@@ -37,9 +39,6 @@ class AdductTrainingMetadataWarning(UserWarning):
     """A legacy checkpoint has incomplete support metadata."""
 
 
-COLLISION_ENERGY_UNITS = ("ev", "nce")
-# A declaration without a unit predates the declared unit: every such checkpoint takes eV.
-DEFAULT_COLLISION_ENERGY_UNIT = "ev"
 
 
 def canonical_collision_energy_unit(value):
@@ -271,6 +270,13 @@ class TrainingConditionsMixin:
                 f"(--collision-energy-unit {declared}) or use weights trained on {requested!r}.")
 
 
+    def validate_conditions(self, adducts, instruments, collision_energy_unit):
+        """Refuse any of the requested adducts, instruments and collision energy unit the checkpoint lacks."""
+        self.validate_adducts(adducts)
+        self.validate_instruments(instruments)
+        self.validate_collision_energy_unit(collision_energy_unit)
+
+
 # Compatibility with imports from the initial adduct-only implementation.
 TrainingAdductsMixin = TrainingConditionsMixin
 
@@ -291,6 +297,21 @@ def _checkpoint_support(path):
     return validator
 
 
+def read_checkpoint_conditions(checkpoint):
+    """The adducts, instruments and collision energy unit a checkpoint declares, as a dict.
+
+    The unit reads as eV when the checkpoint declares none. Raises ValueError for a checkpoint without
+    explicit adduct and instrument declarations.
+    """
+    validator = _checkpoint_support(str(Path(checkpoint)))
+    adducts, instruments = validator.supported_adducts, validator.supported_instruments
+    if adducts is None or instruments is None:
+        raise ValueError(f"Checkpoint {checkpoint} declares no supported adducts and instruments; annotate it with "
+                         "python -m ms_pred.common.annotate_checkpoint_adducts first.")
+    return {"supported_adducts": adducts, "supported_instruments": instruments,
+            "collision_energy_unit": validator.collision_energy_unit}
+
+
 def validate_checkpoint_conditions(checkpoint, adducts, instruments,
                                    collision_energy_unit=DEFAULT_COLLISION_ENERGY_UNIT):
     """Apply the same policy before a wrapper returns cached predictions."""
@@ -298,6 +319,4 @@ def validate_checkpoint_conditions(checkpoint, adducts, instruments,
     # Re-read the lightweight mapped metadata. Filesystems can report identical
     # size and timestamps after a rapid checkpoint replacement.
     validator = _checkpoint_support(str(path))
-    validator.validate_adducts(adducts)
-    validator.validate_instruments(instruments)
-    validator.validate_collision_energy_unit(collision_energy_unit)
+    validator.validate_conditions(adducts, instruments, collision_energy_unit)

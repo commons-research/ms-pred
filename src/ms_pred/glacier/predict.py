@@ -288,9 +288,8 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
 
     # Keep the model on CPU for now -- see the iter()/`.to(device)` ordering below.
     model = glacier_model.GlacierModel.load_from_checkpoint(checkpoint)
-    model.validate_adducts({entry[3] for entry in entries})
-    model.validate_instruments({entry[4] for entry in entries})
-    model.validate_collision_energy_unit(kwargs["collision_energy_unit"])
+    model.validate_conditions({entry[3] for entry in entries}, {entry[4] for entry in entries},
+                              kwargs["collision_energy_unit"])
     model.eval()
     model.freeze()
 

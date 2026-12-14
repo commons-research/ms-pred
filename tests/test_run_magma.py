@@ -51,7 +51,7 @@ def tree_names(out):
 def fragmentations(monkeypatch):
     """The SMILES passed to every FragmentEngine.generate_fragments call."""
     calls = []
-    monkeypatch.setattr(run_magma, "_last_engine", (None, None))  # a fresh worker process
+    monkeypatch.setattr(run_magma, "_last_engine", (None, None, None))  # a fresh worker process
     original = fragmentation.FragmentEngine.generate_fragments
 
     def counting(self, *args, **kwargs):
@@ -120,3 +120,38 @@ def test_sharded_magma_output_goes_through_subformulae_and_intensities_into_glac
         trees.close()
     assert (tree["adduct"], tree["collision_energy"]) == ("[M+H]+", 30.0)
     assert len(tree["frags"]) > 0 and len(tree["raw_spec"]) == 2
+
+
+def test_a_negative_shard_size_is_rejected(tmp_path):
+    spec_files, labels = write_dataset(tmp_path, [("S1", CAFFEINE, "20.0", ASSIGNED_PEAKS)])
+    with pytest.raises(ValueError, match="shard-size"):
+        run_magma_augmentation(str(spec_files), str(tmp_path / "out"), str(labels), max_peaks=50, workers=1,
+                               shard_size=-1)
+
+
+def test_debug_runs_the_first_ten_spectra_in_file_order_not_in_smiles_order(tmp_path):
+    # THEOPHYLLINE sorts before CAFFEINE by SMILES, but it is the last spectrum in the file.
+    spectra = [(f"A{i:02d}", CAFFEINE, "20.0", ASSIGNED_PEAKS) for i in range(1, 11)]
+    spectra.append(("B01", THEOPHYLLINE, "20.0", ASSIGNED_PEAKS))
+    run(tmp_path, tmp_path / "out", spectra)
+    assert tree_names(tmp_path / "out") == [f"A{i:02d}" for i in range(1, 11)]
+
+
+def test_a_molecule_that_cannot_be_fragmented_is_reported_per_spectrum_and_skipped(tmp_path, capsys, fragmentations):
+    spec_files, labels = write_dataset(tmp_path, [("S1", "not a smiles", "20.0", ASSIGNED_PEAKS),
+                                                  ("S2", "not a smiles", "30.0", ASSIGNED_PEAKS)])
+    labels_df = pd.read_csv(labels, sep="\t")
+    for spec in ("S1", "S2"):
+        result = run_magma.magma_augmentation(
+            f"{spec}.ms", spec_files, dict(labels_df[["spec", "smiles"]].values),
+            dict(labels_df[["spec", "ionization"]].values), max_peaks=50)
+        assert result is None
+    out = capsys.readouterr().out
+    assert "Error with generating fragments for spec S1 (smiles=not a smiles)" in out
+    assert "Error with generating fragments for spec S2" in out
+
+
+def test_a_molecule_that_cannot_be_fragmented_raises_in_debug(tmp_path, fragmentations):
+    spectra = [("S1", "not a smiles", "20.0", ASSIGNED_PEAKS)]
+    with pytest.raises(Exception):
+        run(tmp_path, tmp_path / "out", spectra)

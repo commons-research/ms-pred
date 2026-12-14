@@ -154,3 +154,16 @@ class GlacierFinetuneConfig(_GlacierRunSettings):
             raise ValueError("Pass --checkpoint, the pretrained GLACIER checkpoint to fine-tune.")
         if not self.checkpoint.is_file():
             raise ValueError(f"Checkpoint {self.checkpoint} does not exist.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class GlacierInheritedConditions:
+    """Conditions a fine-tuned Run inherits from its pretrained checkpoint.
+
+    Recorded in the Run's ``config.yaml`` so that it declares what the Run supports; ``glacier finetune
+    --config`` accepts them only when they equal the checkpoint's.
+    """
+
+    supported_adducts: tuple[str, ...]
+    supported_instruments: tuple[str, ...]
+    collision_energy_unit: Literal["ev", "nce"]
