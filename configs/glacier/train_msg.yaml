@@ -6,3 +6,4 @@ batch_size: 32
 num_bins: 150000
 supported_adducts: ["[M+H]+"]
 supported_instruments: [Orbitrap, QTOF]
+collision_energy_unit: ev

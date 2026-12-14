@@ -12,6 +12,8 @@ METRICS = {
     "modified_cosine": ("modified cosine (matchms 1.0.0)", "entropy_sim", "entropy similarity (matchms 1.0.0)"),
 }
 MODEL_NAMES = {"glacier": "GLACIER", "cfmid": "CFM-ID"}
+BREAKDOWN_GROUPS = ["polarity", "adduct", "nce", "sub_library"]  # breakdown tables of a dataset evaluation
+GROUP_PANELS = [("polarity", "polarity"), ("adduct", "adduct"), ("sub_library", "MSnLib sub-library")]  # (column, x label) figure panels
 
 
 def mz_nce_pivot(df, values):

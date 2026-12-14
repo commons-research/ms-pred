@@ -83,6 +83,9 @@ class GlacierTrainConfig(_GlacierRunSettings):
         "Adduct the checkpoint is declared to support; repeat for several. Saved in the checkpoint."))
     supported_instruments: tuple[str, ...] = field(metadata=_help(
         "Instrument type the checkpoint is declared to support; repeat for several. Saved in the checkpoint."))
+    collision_energy_unit: Literal["ev", "nce"] = field(metadata=_help(
+        "Unit of the collision energies in the labels, eV or normalized collision energy (NCE). Saved in the "
+        "checkpoint; predict and retrieve refuse the other unit, and Contrastive fine-tuning inherits it."))
 
     learning_rate: float = field(default=0.0004, metadata=_help("Peak learning rate."))
     lr_decay_rate: float = field(default=0.9, metadata=_help("Learning-rate decay factor."))
@@ -99,7 +102,11 @@ class GlacierTrainConfig(_GlacierRunSettings):
     def __post_init__(self):
         from ms_pred.common.adduct_validation import declared_training_metadata
 
-        declared_training_metadata(list(self.supported_adducts), list(self.supported_instruments))
+        if self.collision_energy_unit is None:
+            raise ValueError("Declare the collision energy unit of the labels with --collision-energy-unit "
+                             "ev or nce (or collision_energy_unit in the --config YAML).")
+        declared_training_metadata(list(self.supported_adducts), list(self.supported_instruments),
+                                   self.collision_energy_unit)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -147,3 +154,16 @@ class GlacierFinetuneConfig(_GlacierRunSettings):
             raise ValueError("Pass --checkpoint, the pretrained GLACIER checkpoint to fine-tune.")
         if not self.checkpoint.is_file():
             raise ValueError(f"Checkpoint {self.checkpoint} does not exist.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class GlacierInheritedConditions:
+    """Conditions a fine-tuned Run inherits from its pretrained checkpoint.
+
+    Recorded in the Run's ``config.yaml`` so that it declares what the Run supports; ``glacier finetune
+    --config`` accepts them only when they equal the checkpoint's.
+    """
+
+    supported_adducts: tuple[str, ...]
+    supported_instruments: tuple[str, ...]
+    collision_energy_unit: Literal["ev", "nce"]

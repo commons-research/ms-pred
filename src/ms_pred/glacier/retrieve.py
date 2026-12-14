@@ -36,6 +36,7 @@ def retrieve(options: dict) -> list[Path]:
         "gpu": options["gpu"], "num_gpu_workers": options["num_gpu_workers"],
         "num_cpu_workers": options["num_cpu_workers"], "batch_size": options["batch_size"],
         "prefetch_factor": options["prefetch_factor"], "feat_cache_size": options["feat_cache_size"],
+        "collision_energy_unit": options["collision_energy_unit"],
         "dedup": True, "sparse_k": options["sparse_k"], "num_h5_chunks": options["num_h5_chunks"],
         "local_write_dir": options["local_write_dir"], "write": True, "debug": False,
     })

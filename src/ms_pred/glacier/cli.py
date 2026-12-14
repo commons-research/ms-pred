@@ -3,15 +3,18 @@
 Heavy modules (torch, the GLACIER model) are imported inside each command so that
 ``ms-pred --help`` and ``ms-pred version`` stay fast.
 """
+import dataclasses
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 import click
 
+from ms_pred.collision_energy_units import COLLISION_ENERGY_UNITS, DEFAULT_COLLISION_ENERGY_UNIT
 from ms_pred.config_cli import (config_options, fixed_options, read_config_yaml, reject_fixed, resolve_configs,
                                 stack_options, write_config_yaml)
-from ms_pred.glacier.config import GlacierFinetuneConfig, GlacierModelConfig, GlacierTrainConfig
+from ms_pred.glacier.config import (GlacierFinetuneConfig, GlacierInheritedConditions, GlacierModelConfig,
+                                    GlacierTrainConfig)
 from ms_pred.labels_subset import check_subset_options, subset_options
 
 _EXISTING_FILE = click.Path(exists=True, dir_okay=False, path_type=Path)
@@ -92,19 +95,32 @@ def finetune(ctx, config_path, overwrite, fast_dev_run, overfit_batches, **_):
     Architecture, featurization and support declarations come from --checkpoint; only data,
     optimizer, trainer, decoy and contrastive settings are configurable. Settings resolve as
     defaults < --config YAML < command-line flags. The Run directory gets the resolved
-    config.yaml (including the source checkpoint), best.ckpt and TensorBoard logs.
+    config.yaml (including the source checkpoint and the supported adducts, supported instruments
+    and collision energy unit inherited from it), best.ckpt and TensorBoard logs. A --config may
+    repeat those inherited conditions, but only as the checkpoint declares them.
     """
     yaml_values = read_config_yaml(config_path) if config_path else {}
     reject_fixed(ctx, yaml_values, GlacierModelConfig,
                  "Architecture and featurization settings come from the --checkpoint and cannot be changed.")
+    inherited_names = [f.name for f in dataclasses.fields(GlacierInheritedConditions)]
+    declared = {name: yaml_values.pop(name) for name in inherited_names if name in yaml_values}
+    from ms_pred.common.adduct_validation import read_checkpoint_conditions
+
     try:
         (finetune_config,) = resolve_configs(ctx, yaml_values, GlacierFinetuneConfig)
+        conditions = read_checkpoint_conditions(finetune_config.checkpoint)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    for name, value in declared.items():
+        if (sorted(value) if isinstance(value, list) else value) != conditions[name]:
+            raise click.UsageError(
+                f"Config key {name!r} is {value!r} but the checkpoint {finetune_config.checkpoint} declares "
+                f"{conditions[name]!r}; a fine-tuned Run inherits it, so remove the key or fix the checkpoint.")
 
     from ms_pred.glacier.train import finetune as run_finetune
 
-    _create_run_dir(finetune_config.run_dir, overwrite, finetune_config)
+    _create_run_dir(finetune_config.run_dir, overwrite, finetune_config, GlacierInheritedConditions(
+        **{name: tuple(value) if isinstance(value, list) else value for name, value in conditions.items()}))
     run_finetune(finetune_config, fast_dev_run=fast_dev_run, overfit_batches=_lightning_overfit(overfit_batches))
 
 
@@ -119,6 +135,10 @@ _inference_options = stack_options([  # shared by the commands that predict spec
     click.option("--prefetch-factor", type=click.IntRange(min=1), default=4, show_default=True),
     click.option("--feat-cache-size", type=click.IntRange(min=0), default=8192, show_default=True,
                  help="Approximate per-shard featurization cache budget, divided across DataLoader workers."),
+    click.option("--collision-energy-unit", type=click.Choice(COLLISION_ENERGY_UNITS),
+                 default=DEFAULT_COLLISION_ENERGY_UNIT, show_default=True,
+                 help="Unit of the collision energies in the input. Refused unless it is the unit the "
+                      "checkpoint was trained on; checkpoints that declare no unit take eV."),
     click.option("--sparse-k", type=click.IntRange(min=1), default=100, show_default=True,
                  help="Peaks kept per spectrum (highest intensity first)."),
     click.option("--num-h5-chunks", type=click.IntRange(min=1), default=1, show_default=True),
@@ -130,12 +150,13 @@ _inference_options = stack_options([  # shared by the commands that predict spec
 
 @contextmanager
 def _refuse_untrained_conditions():
-    """Turn the checkpoint's refusal of untrained adducts and instruments into a CLI error."""
-    from ms_pred.common.adduct_validation import UntrainedAdductError, UntrainedInstrumentError
+    """Turn the checkpoint's refusal of untrained adducts, instruments and collision energy units into a CLI error."""
+    from ms_pred.common.adduct_validation import (UntrainedAdductError, UntrainedCollisionEnergyUnitError,
+                                                  UntrainedInstrumentError)
 
     try:
         yield
-    except (UntrainedAdductError, UntrainedInstrumentError) as e:
+    except (UntrainedAdductError, UntrainedInstrumentError, UntrainedCollisionEnergyUnitError) as e:
         raise click.ClickException(str(e)) from e
 
 
@@ -161,7 +182,7 @@ def _refuse_untrained_conditions():
 def predict(**options):
     """Predict spectra for every molecule and collision energy in a labels file.
 
-    Refuses adducts and instruments the checkpoint was not trained on.
+    Refuses adducts, instruments and a collision energy unit the checkpoint was not trained on.
     """
     check_subset_options(options["subset"], options["dataset"], options["split"])
 
@@ -214,7 +235,7 @@ def retrieve(**options):
     between their predicted spectra and its true spectrum. Writes rerank_eval_<dist-fn>.yaml with
     hit rates and each spectrum's rank of the true structure, plus grouped summary TSVs.
 
-    Refuses adducts and instruments the checkpoint was not trained on.
+    Refuses adducts, instruments and a collision energy unit the checkpoint was not trained on.
     """
     if options["save_dir"] is None:
         options["save_dir"] = (options["checkpoint"].parent

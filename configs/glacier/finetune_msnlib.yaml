@@ -1,0 +1,7 @@
+# ms-pred glacier finetune --config configs/glacier/finetune_msnlib.yaml
+# MSnLib Contrastive fine-tuning: the MassSpecGym settings (finetune_msg.yaml) with the MSnLib data.
+# Support declarations and the collision energy unit (nce) come from --checkpoint.
+checkpoint: results/glacier/msnlib/mces10_seed1/best.ckpt
+dataset: msnlib
+split: mces10
+accumulate_grad_batches: 1

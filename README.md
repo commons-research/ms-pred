@@ -222,6 +222,42 @@ train on known collision energies
 -> evaluate retrieval on the full benchmark
 ```
 
+### MSnLib Data Processing
+
+Build a GLACIER dataset from the MSnLib MS2 table (`msnlib_ms2.parquet`, or a tab-separated file with the same columns) with the `mces` extra installed (`uv sync --extra mces`):
+
+```shell
+python data_scripts/create_msnlib_dataset.py eval_msnlib/data/msnlib_ms2.parquet
+```
+
+It writes `data/spec_datasets/msnlib/` (`--dataset`, `--data-root`) with `labels.tsv`, `filter_counts.tsv`, `spec_files.hdf5`, `splits/mces10.tsv` (`--split-name`) and `mces10_fold_report.tsv`, and prints the filter counts and the fold report. `labels.tsv`, `filter_counts.tsv` and `spec_files.hdf5` are written before the MCES step, so MAGMA (`src/ms_pred/magma/run_magma.py`) can start on them while MCES runs; the split and the fold report are written last. An existing split requires `--overwrite`.
+
+- Kept spectra: `SINGLE_BEST_SCAN`, plus `SINGLE_SCAN` in sub-libraries without `SINGLE_BEST_SCAN`; chimeric-quality status `PASSED` only. `[M+FA]-` is stored as `[M+CHO2]-`; `[M-H2O]+` and `[M]-` are dropped.
+- `labels.tsv` has one row per spectrum keyed by the MSnLib identifier, with GLACIER's labels columns: `collision_energies` is the single NCE as recorded (not converted to eV) and `instrument` is `Orbitrap`. `polarity` and `sub_library` (MSnLib's `description`) are extra columns for evaluation breakdowns. `filter_counts.tsv` lists the spectra and molecules each filter removed.
+- `spec_files.hdf5` holds one `<spec>.ms` text entry per `labels.tsv` row, in the format of the other datasets' `spec_files.hdf5` (the table's peaks; `>collision <NCE> eV` with the NCE as recorded), as `run_magma.py --spectra-dir` reads it.
+- Molecules are identified by the first block of the InChIKey, with one representative SMILES each. The MCES split follows MassSpecGym: molecules with myopic MCES distance below 10 are single-linkage clustered, and clusters are assigned to train/val/test as in MassSpecGym (seeded `StratifiedGroupKFold` over clusters, stratified on each molecule's adducts, polarity and number of NCEs; random validation and test clusters then move to train until molecule proportions approach 80/10/10; the largest cluster is always in train), so molecules in different folds are at least 10 apart. All spectra of a molecule are in one fold. The split uses GLACIER's `spec` / `Fold_0` format.
+- `mces10_fold_report.tsv` (also printed) lists molecules, spectra and clusters per fold with their shares, and the largest cluster's share of all molecules. When that cluster alone exceeds 80%, 80/10/10 is unreachable: train gets at least that share, and the report shows what was achieved.
+- MCES is computed over the upper triangle of molecule pairs, cut into blocks (`--block-size`, default 256 molecules per chunk) that `--workers` processes compute (default: all cores available). Each finished block is written atomically to `<dataset>/mces_blocks/` with its pairs closer than 10 (only those are stored), so an interrupted run continues where it stopped: rerun the same command without `--overwrite` (the early outputs are written again identically; only a split that already exists is refused, and after a finished build `--overwrite` rebuilds it from the kept blocks). Blocks of the same molecules and settings are reused; blocks of anything else are refused, or discarded with `--overwrite`. Keep `mces_blocks/` with the dataset to resume or rebuild the split without recomputing.
+- `--pair-time-limit SECONDS` (default 60, 0 disables) bounds the solver time of one pair so that a pathological pair cannot hang a block. A pair that hits it is kept as a close pair (it can only merge clusters, so the guarantee that molecules in different folds are at least 10 apart still holds); their number is printed. Only the `COIN_CMD` and `CPLEX_PY` pulp solvers support a time limit.
+- `--sample-pairs N` times N random pairs on the requested workers and prints pairs per second, the cores used and the extrapolated wall time of the full pair count, then exits without writing anything. Run it before the full build: on the 46k MSnLib molecules (about 1.1×10⁹ pairs) it estimated about 31 hours on 64 cores. The `mces` extra installs myopic MCES's C++ lower bounds (`myopic-mces-cpp`, which pins RDKit 2025.3.4), which the builder uses; they cut that estimate to about 22 hours.
+
+### MSnLib Evaluation
+
+`eval_msnlib/evaluate.py` scores a model's predictions on one fold (default `test`) of an MSnLib dataset, and `eval_msnlib/compare.py` compares GLACIER seeds with CFM-ID. Both run in the project environment with matchms, matplotlib, seaborn and statsmodels added (`uv run --extra cpu --with matchms==1.0.0 --with matplotlib --with seaborn --with statsmodels python eval_msnlib/evaluate.py ...`):
+
+```shell
+# one table per GLACIER seed (preds = ms-pred glacier predict --collision-energy-unit nce on the test fold) and CFM-ID
+python eval_msnlib/evaluate.py --dataset-dir data/spec_datasets/msnlib --split mces10 --fold test \
+    --preds results/seed0/preds.hdf5 --out-dir results/seed0/eval                      # --ce-match exact
+python eval_msnlib/evaluate.py --model cfmid --ce-match nearest --preds cfmid/preds.hdf5 --out-dir cfmid/eval
+python eval_msnlib/compare.py --glacier results/seed*/eval/similarities.tsv --cfmid cfmid/eval/similarities.tsv --out-dir comparison
+```
+
+- Collision energies are matched in NCE, without conversion: GLACIER predictions by exact NCE, CFM-ID predictions by the Energy level (10, 20 or 40 eV) numerically nearest the NCE.
+- The labels have no peaks, so the experimental peaks are read from the MSnLib MS2 table (`--ms2-table`, default `eval_msnlib/data/msnlib_ms2.parquet`) by spectrum identifier.
+- Metrics are entropy similarity and modified cosine per spectrum, with breakdowns by polarity, adduct, NCE and sub-library (`breakdowns/*.tsv` and `summary.txt`). `compare.py` reports mean ± sd over seeds on the spectra scored by CFM-ID and every seed.
+- The earlier `subset_500` benchmark still runs: pass `--subset-dir eval_msnlib/subset_500` to both scripts (or use `eval_msnlib/run_cfmid.sh`).
+
 ### SCARF Processing
 
 Data should then be assigned to subformulae files using
@@ -385,7 +421,7 @@ To pretrain GLACIER (one Run per call, written to `results/glacier/<dataset>/<sp
 ms-pred glacier train --config configs/glacier/train_nist20.yaml --seed 1
 ```
 
-The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags (and `MS_PRED_DATA_ROOT`) override the YAML. `--supported-adducts` and `--supported-instruments` are required. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
+The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags (and `MS_PRED_DATA_ROOT`) override the YAML. `--supported-adducts`, `--supported-instruments` and `--collision-energy-unit` (`ev` or `nce`, the unit of the collision energies in the labels) are required; they are saved in the checkpoint, and the shipped configs declare `ev` for MassSpecGym and NIST20. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
 
 To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, written to `results/glacier_finetune/<dataset>/<split>_seed<N>/`):
 
@@ -393,7 +429,7 @@ To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, w
 ms-pred glacier finetune --config configs/glacier/finetune_nist20.yaml --seed 1
 ```
 
-`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and supported adducts and instruments come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings are configured like for `glacier train`. Run `ms-pred glacier finetune --help` for all options.
+`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and the supported adducts, instruments and collision energy unit come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings are configured like for `glacier train`. Run `ms-pred glacier finetune --help` for all options.
 
 To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
 
@@ -401,7 +437,7 @@ To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`,
 ms-pred glacier predict --checkpoint best.ckpt --labels labels.tsv --save-dir results/my_glacier_preds
 ```
 
-Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on. `ms-pred version` prints the package and model versions.
+Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on, and a `--collision-energy-unit` (`ev` by default, or `nce`) other than the one it was trained with; checkpoints that declare no unit take `ev`. `ms-pred version` prints the package and model versions.
 
 To rank candidate structures for spectra with a GLACIER checkpoint (the retrieval benchmark), pass a candidates TSV such as `data/spec_datasets/<dataset>/retrieval/cands_df_<split>_<k>.tsv` from the [Retrieval](#retrieval) data steps:
 
@@ -409,7 +445,7 @@ To rank candidate structures for spectra with a GLACIER checkpoint (the retrieva
 ms-pred glacier retrieve --checkpoint best.ckpt --dataset nist20 --candidates data/spec_datasets/nist20/retrieval/cands_df_split_1_50.tsv
 ```
 
-This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on. Run `ms-pred glacier retrieve --help` for all options.
+This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on, and takes `--collision-energy-unit` (default `ev`) that must match the checkpoint's. Run `ms-pred glacier retrieve --help` for all options.
 
 > You need two GPUs with at least 24GB RAM to train GLACIER (we used NVIDIA A5000 for development). 
 
