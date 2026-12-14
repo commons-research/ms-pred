@@ -27,7 +27,7 @@ def _get_pred_db(path) -> common.PredSpecDB:
     path = str(path)
     db = _PRED_DB_CACHE.get(path)
     if db is None:
-        db = common.PredSpecDB(path)
+        db = common.PredSpecDB(path, h5_persistent=True)  # a sharded database would reopen every shard per read
         _PRED_DB_CACHE[path] = db
     return db
 
@@ -66,6 +66,8 @@ def _parse_legacy_magma_name(name: str):
 
 def _is_legacy_magma_h5(path: Path) -> bool:
     """Detect legacy MAGMA HDF5 where top-level entries are JSON datasets."""
+    if not path.is_file():  # run_magma.py --shard-size writes magma_tree_shard<N>.hdf5, read through this path
+        return False
     pred_h5 = common.HDF5Dataset(path)
     try:
         for name in pred_h5.get_all_names():
