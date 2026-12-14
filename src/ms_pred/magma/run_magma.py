@@ -144,6 +144,27 @@ def greedy_prune(
     return output_hashes
 
 
+_last_engine = (None, None)  # (SMILES, its FragmentEngine, or the exception fragmenting it raised)
+
+
+def _fragment_engine(smiles: str):
+    """The fragmented ``FragmentEngine`` of ``smiles``, or the exception fragmenting it raised.
+
+    Fragmenting dominates the cost of a spectrum and is the same for every spectrum of a molecule, so
+    the last molecule is kept: spectra of one molecule that run one after the other in a process
+    (``run_magma_augmentation`` sorts them by SMILES) share one fragmentation.
+    """
+    global _last_engine
+    if _last_engine[0] != smiles:
+        try:
+            fe = fragmentation.FragmentEngine(mol_str=smiles, **fragmentation.FRAGMENT_ENGINE_PARAMS)
+            fe.generate_fragments()
+            _last_engine = (smiles, fe)
+        except Exception as e:
+            _last_engine = (smiles, e)
+    return _last_engine[1]
+
+
 def magma_augmentation(
     spec_name: str,
     spec_dir: Path,
@@ -184,18 +205,13 @@ def magma_augmentation(
         return
 
     # Step 1 - Generate fragmentations inside fragmentation engine
-    # Outside try except loop
-    if debug:
-        fe = fragmentation.FragmentEngine(mol_str=spectra_smiles, **fragmentation.FRAGMENT_ENGINE_PARAMS)
-        fe.generate_fragments()
-    else:
-        try:
-            fe = fragmentation.FragmentEngine(mol_str=spectra_smiles, **fragmentation.FRAGMENT_ENGINE_PARAMS)
-            fe.generate_fragments()
-        except Exception as e:
-            print(f"Error with generating fragments for spec {spec_name_clean} "
-                  f"(smiles={spectra_smiles}): {type(e).__name__}: {e}")
-            return
+    fe = _fragment_engine(spectra_smiles)
+    if isinstance(fe, Exception):
+        if debug:
+            raise fe
+        print(f"Error with generating fragments for spec {spec_name_clean} "
+              f"(smiles={spectra_smiles}): {type(fe).__name__}: {fe}")
+        return
 
     # Step 2: Process spec and get comparison points
     # Read in file and filter it down
@@ -418,7 +434,10 @@ def magma_augmentation(
             out_frags[k]["atoms_pulled"] = list(out_frags[k]["atoms_pulled"])
             out_frags[k]["parents"] = list(out_frags[k]["parents"])
 
-        if len(out_frags) > 0:
+        if len(out_frags) == 0:
+            print(f"Skipping spec {spec_name_clean}: no peak assigned to a fragment "
+                  f"(collision {colli_eng}, {spectra_adduct})")
+        else:
             ordered_frags = list(out_frags.values())
             atoms_pulled = [entry["atoms_pulled"] for entry in ordered_frags]
             atoms_pulled_ptr, atoms_pulled_data = _pack_atoms_pulled(atoms_pulled)
@@ -452,6 +471,7 @@ def run_magma_augmentation(
     debug: bool = False,
     ppm_diff: int = 20,
     write_tsv_h5: bool = False,
+    shard_size: int = 0,
 ):
     """run_magma_augmentation.
 
@@ -464,6 +484,9 @@ def run_magma_augmentation(
         max_peaks (int): max_peaks
         ppm_diff (int): PPM diff threshold
         write_tsv_h5 (bool): Whether to also write magma_tsv.hdf5.
+        shard_size (int): If positive, write magma_tree_shard<N>.hdf5 files of this many spectra instead of
+            magma_tree.hdf5, skipping the shards a previous run finished. ``PredSpecDB`` reads the shards
+            as one database through the path magma_tree.hdf5.
     """
     logging.info("Create magma spectra files")
     output_dir = Path(output_dir)
@@ -492,16 +515,20 @@ def run_magma_augmentation(
     # params = [{'spec_file': f, 'merge_specs': m} for f, m in itertools.product(ms_files, [True, False])]
     # OR: only unmerged specs in the dataset
     params = [{'spec_file': f, 'merge_specs': m} for f, m in itertools.product(ms_files, [False])]
+    # Spectra of one molecule next to each other share one fragmentation (see _fragment_engine); the order
+    # is fixed by the labels, so the shards of a resumed run hold the same spectra.
+    params.sort(key=lambda param: (spec_to_smiles.get(Path(param['spec_file']).stem) or "", param['spec_file']))
+    if debug:
+        params = params[:10]
 
     spec_h5.close()
-    logging.info('Write to hdf5 file output')
 
-    def write_output_objs(obj_iter):
+    def write_output_objs(obj_iter, tree_path, total):
         tsv_h5 = None
         if write_tsv_h5:
             tsv_h5 = common.HDF5Dataset(output_dir / "magma_tsv.hdf5", mode='w')
         tree_h5 = common.PredSpecDB(
-            output_dir / "magma_tree.hdf5",
+            tree_path,
             mode='w',
             has_probs=False,
             has_brokens=True,
@@ -512,7 +539,7 @@ def run_magma_augmentation(
             has_intens=True,
         )
         try:
-            for obj in tqdm(obj_iter, total=len(params) if not debug else min(10, len(params)), desc='Write to HDF5'):
+            for obj in tqdm(obj_iter, total=total, desc='Write to HDF5'):
                 if obj is None:
                     continue
                 if tsv_h5 is not None:
@@ -524,17 +551,36 @@ def run_magma_augmentation(
                 tsv_h5.close()
             tree_h5.close()
 
-    if debug:
-        write_output_objs([partial_aug_safe(i) for i in tqdm(params[:10])])
-    else:
-        common.chunked_parallel(
-            params,
-            partial_aug_safe,
-            max_cpu=workers,
-            chunks=1000,
-            output_func=write_output_objs,
-            task_name='MAGMa augmentation',
-        )
+    def run_params(params_chunk, tree_path):
+        logging.info(f'Write to {tree_path}')
+        if debug:
+            write_output_objs([partial_aug_safe(i) for i in tqdm(params_chunk)], tree_path, len(params_chunk))
+        else:
+            common.chunked_parallel(
+                params_chunk,
+                partial_aug_safe,
+                max_cpu=workers,
+                chunks=1000,
+                output_func=lambda objs: write_output_objs(objs, tree_path, len(params_chunk)),
+                task_name='MAGMa augmentation',
+            )
+
+    if not shard_size:
+        run_params(params, output_dir / "magma_tree.hdf5")
+        return
+
+    if write_tsv_h5:
+        raise ValueError("--write-tsv-h5 cannot be combined with --shard-size.")
+    for leftover in output_dir.glob("magma_tree_shard*.hdf5.partial"):
+        leftover.unlink()  # an interrupted shard
+    for shard, start in enumerate(range(0, len(params), shard_size)):
+        tree_path = output_dir / f"magma_tree_shard{shard}.hdf5"
+        if tree_path.exists():
+            logging.info(f'Shard {shard} exists, skipping')
+            continue
+        partial_path = tree_path.with_name(tree_path.name + ".partial")
+        run_params(params[start:start + shard_size], partial_path)
+        partial_path.rename(tree_path)  # a shard file exists only once complete
 
 
 def get_args():
@@ -578,6 +624,14 @@ def get_args():
         default=False,
         action="store_true",
         help="Also write magma_tsv.hdf5. Disabled by default because downstream code uses magma_tree.hdf5.",
+    )
+    parser.add_argument(
+        "--shard-size",
+        default=0,
+        type=int,
+        help="Write magma_tree_shard<N>.hdf5 files of this many spectra (sorted by SMILES) instead of one "
+             "magma_tree.hdf5. A rerun skips the finished shards, so an interrupted run resumes; delete the "
+             "shards when the labels, --max-peaks or --ppm-diff change.",
     )
     parser.add_argument("--debug", default=False, action="store_true")
     return parser.parse_args()
