@@ -5,8 +5,8 @@ Writes ``<data-root>/<dataset>/`` with
 
 * ``labels.tsv``: one row per kept spectrum, keyed by the MSnLib identifier, in GLACIER's labels
   columns plus ``polarity`` and ``sub_library`` for evaluation breakdowns;
-* ``spec_files.hdf5``: one ``<spec>.ms`` text entry per label row (peaks as in the table, ``>collision <NCE> eV``
-  with the NCE as recorded), in the format MAGMA reads (``run_magma.py --spectra-dir``);
+* ``spec_files.hdf5``: one ``<spec>.ms`` text entry per label row (peaks as in the table, a ``>collision <value> NCE``
+  header with the NCE as recorded), in the format MAGMA reads (``run_magma.py --spectra-dir``);
 * ``splits/<split-name>.tsv``: the MCES split in GLACIER's ``spec`` / ``Fold_0`` format;
 * ``filter_counts.tsv``: spectra and molecules each filter removed;
 * ``<split-name>_fold_report.tsv``: molecules, spectra and clusters per fold, and the largest cluster's share.
@@ -327,9 +327,8 @@ def _prepare_blocks_dir(blocks_dir: Path, fingerprint: dict, discard_stale: bool
 
 
 def mces_close_pairs(smiles, blocks_dir: Path, workers: int = 1, block_size: int = DEFAULT_BLOCK_SIZE,
-                     threshold: int = MCES_THRESHOLD, time_limit: float = DEFAULT_PAIR_TIME_LIMIT,
-                     discard_stale: bool = False) -> np.ndarray:
-    """Pairs ``(i, j)``, ``i < j``, of ``smiles`` whose myopic MCES distance is below ``threshold``.
+                     time_limit: float = DEFAULT_PAIR_TIME_LIMIT, discard_stale: bool = False) -> np.ndarray:
+    """Pairs ``(i, j)``, ``i < j``, of ``smiles`` whose myopic MCES distance is below ``MCES_THRESHOLD``.
 
     The upper triangle is cut into blocks (see ``_blocks``) computed by ``workers`` processes; each finished
     block is persisted in ``blocks_dir`` and skipped by later calls. A pair that exceeds ``time_limit`` seconds in
@@ -337,7 +336,7 @@ def mces_close_pairs(smiles, blocks_dir: Path, workers: int = 1, block_size: int
     """
     smiles = list(smiles)
     solver, solver_options = mces_solver_options(time_limit)
-    fingerprint = dict(threshold=threshold, block_size=block_size, solver=solver, time_limit=solver_options.get("timeLimit"),
+    fingerprint = dict(threshold=MCES_THRESHOLD, block_size=block_size, solver=solver, time_limit=solver_options.get("timeLimit"),
                        smiles=hashlib.sha256("\n".join(smiles).encode()).hexdigest(), molecules=len(smiles))
     _prepare_blocks_dir(blocks_dir, fingerprint, discard_stale)
 
@@ -349,7 +348,7 @@ def mces_close_pairs(smiles, blocks_dir: Path, workers: int = 1, block_size: int
         workers = max(1, min(workers, len(pending)))
         start = time.perf_counter()
         report_every = max(1, len(pending) // 20)
-        with _pool(workers, smiles, threshold, solver_options, block_size) as pool:
+        with _pool(workers, smiles, MCES_THRESHOLD, solver_options, block_size) as pool:
             for done, (block, pairs, timed_out, pid) in enumerate(pool.imap_unordered(_compute_block, pending), 1):
                 _save_block(blocks_dir, block, pairs, timed_out, pid)
                 if done % report_every == 0 or done == len(pending):
@@ -375,8 +374,7 @@ def format_duration(seconds: float) -> str:
     return " ".join(parts + [f"{seconds} s"]) if seconds or not parts else " ".join(parts)
 
 
-def sample_mces(smiles, num_pairs: int, workers: int, seed: int, threshold: int = MCES_THRESHOLD,
-                time_limit: float = DEFAULT_PAIR_TIME_LIMIT):
+def sample_mces(smiles, num_pairs: int, workers: int, seed: int, time_limit: float = DEFAULT_PAIR_TIME_LIMIT):
     """Time ``num_pairs`` random pairs on ``workers`` processes and print the extrapolated full runtime."""
     smiles = list(smiles)
     num_molecules = len(smiles)
@@ -392,7 +390,7 @@ def sample_mces(smiles, num_pairs: int, workers: int, seed: int, threshold: int 
     workers = max(1, min(workers, num_pairs))
     chunks = [pairs[k::workers * 4] for k in range(workers * 4)]
     start = time.perf_counter()
-    with _pool(workers, smiles, threshold, solver_options, DEFAULT_BLOCK_SIZE) as pool:
+    with _pool(workers, smiles, MCES_THRESHOLD, solver_options, DEFAULT_BLOCK_SIZE) as pool:
         results = pool.map(_time_pairs, [chunk for chunk in chunks if chunk], chunksize=1)
     wall = time.perf_counter() - start
     close = sum(r[0] for r in results)
@@ -402,7 +400,7 @@ def sample_mces(smiles, num_pairs: int, workers: int, seed: int, threshold: int 
     estimate = total_pairs / pairs_per_second
     print(f"MCES sample: {num_pairs} random pairs on {workers} cores: {pairs_per_second:.1f} pairs/s "
           f"({pairs_per_second / workers:.2f} per core, {wall:.1f} s wall including startup), "
-          f"{close} closer than {threshold}, {timed_out} timed out")
+          f"{close} closer than {MCES_THRESHOLD}, {timed_out} timed out")
     print(f"Full run: {total_pairs} pairs over {num_molecules} molecules, estimated wall time "
           f"{format_duration(estimate)} on {workers} cores")
 
@@ -520,7 +518,7 @@ def spectrum_text(label, mzs, intensities, nce) -> str:
     """One spectrum in the repository's ``.ms`` text format (as ``create_msg_simulation_dataset.py`` writes it).
 
     ``mzs`` and ``intensities`` are the table's comma-separated strings; the collision energy is the NCE as
-    recorded, in the ``>collision <nce> eV`` header MAGMA reads.
+    recorded, in the ``>collision <nce> NCE`` header MAGMA reads.
     """
     mzs = [float(v) for v in str(mzs).split(",")]
     intensities = [float(v) for v in str(intensities).split(",")]
@@ -535,7 +533,7 @@ def spectrum_text(label, mzs, intensities, nce) -> str:
     }
     header = "\n".join(f"#{key} {value}" for key, value in metadata.items())
     peaks = "\n".join(f"{mz} {intensity}" for mz, intensity in zip(mzs, intensities))
-    return f"{header}\n\n>collision {str(nce).strip()} eV\n{peaks}\n"
+    return f"{header}\n\n>collision {str(nce).strip()} NCE\n{peaks}\n"
 
 
 def write_spec_files(path: Path, labels: pd.DataFrame, kept: pd.DataFrame):
