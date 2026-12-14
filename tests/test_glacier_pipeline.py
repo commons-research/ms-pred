@@ -23,6 +23,7 @@ def test_train_finetune_predict_retrieve(tmp_path, device):
     assert result.exit_code == 0, result.output
     pretrained = train_run_dir(tmp_path)
     assert {"config.yaml", "best.ckpt"} <= {p.name for p in pretrained.iterdir()}
+    assert yaml.safe_load((pretrained / "config.yaml").read_text())["collision_energy_unit"] == "ev"
 
     result = finetune(tmp_path, "--checkpoint", str(pretrained / "best.ckpt"), "--fast-dev-run",
                       device=device)

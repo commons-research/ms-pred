@@ -290,6 +290,7 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
     model = glacier_model.GlacierModel.load_from_checkpoint(checkpoint)
     model.validate_adducts({entry[3] for entry in entries})
     model.validate_instruments({entry[4] for entry in entries})
+    model.validate_collision_energy_unit(kwargs["collision_energy_unit"])
     model.eval()
     model.freeze()
 
@@ -395,7 +396,7 @@ def run_shard(entries, checkpoint, device, out_path, kwargs):
             batch = _batch_to_device(batch, device)
             # Vectorized forward + sparse top-k selection: all GPU work + a few host
             # transfers, no per-molecule Python/sync loop on the hot path.
-            res = model.predict_inten_frag_batch_sparse(batch, sparse_k)
+            res = model.predict_inten_frag_batch_sparse(batch, sparse_k, kwargs["collision_energy_unit"])
             masses, intens, frags, counts = res["masses"], res["intens"], res["frags"], res["counts"]
             pred_names = batch["pred_names"]
             adduct_strs = batch["adduct_strs"]

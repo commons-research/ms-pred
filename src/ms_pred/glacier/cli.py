@@ -119,6 +119,9 @@ _inference_options = stack_options([  # shared by the commands that predict spec
     click.option("--prefetch-factor", type=click.IntRange(min=1), default=4, show_default=True),
     click.option("--feat-cache-size", type=click.IntRange(min=0), default=8192, show_default=True,
                  help="Approximate per-shard featurization cache budget, divided across DataLoader workers."),
+    click.option("--collision-energy-unit", type=click.Choice(["ev", "nce"]), default="ev", show_default=True,
+                 help="Unit of the collision energies in the input. Refused unless it is the unit the "
+                      "checkpoint was trained on; checkpoints that declare no unit take eV."),
     click.option("--sparse-k", type=click.IntRange(min=1), default=100, show_default=True,
                  help="Peaks kept per spectrum (highest intensity first)."),
     click.option("--num-h5-chunks", type=click.IntRange(min=1), default=1, show_default=True),
@@ -130,12 +133,13 @@ _inference_options = stack_options([  # shared by the commands that predict spec
 
 @contextmanager
 def _refuse_untrained_conditions():
-    """Turn the checkpoint's refusal of untrained adducts and instruments into a CLI error."""
-    from ms_pred.common.adduct_validation import UntrainedAdductError, UntrainedInstrumentError
+    """Turn the checkpoint's refusal of untrained adducts, instruments and collision energy units into a CLI error."""
+    from ms_pred.common.adduct_validation import (UntrainedAdductError, UntrainedCollisionEnergyUnitError,
+                                                  UntrainedInstrumentError)
 
     try:
         yield
-    except (UntrainedAdductError, UntrainedInstrumentError) as e:
+    except (UntrainedAdductError, UntrainedInstrumentError, UntrainedCollisionEnergyUnitError) as e:
         raise click.ClickException(str(e)) from e
 
 
@@ -161,7 +165,7 @@ def _refuse_untrained_conditions():
 def predict(**options):
     """Predict spectra for every molecule and collision energy in a labels file.
 
-    Refuses adducts and instruments the checkpoint was not trained on.
+    Refuses adducts, instruments and a collision energy unit the checkpoint was not trained on.
     """
     check_subset_options(options["subset"], options["dataset"], options["split"])
 
@@ -214,7 +218,7 @@ def retrieve(**options):
     between their predicted spectra and its true spectrum. Writes rerank_eval_<dist-fn>.yaml with
     hit rates and each spectrum's rank of the true structure, plus grouped summary TSVs.
 
-    Refuses adducts and instruments the checkpoint was not trained on.
+    Refuses adducts, instruments and a collision energy unit the checkpoint was not trained on.
     """
     if options["save_dir"] is None:
         options["save_dir"] = (options["checkpoint"].parent

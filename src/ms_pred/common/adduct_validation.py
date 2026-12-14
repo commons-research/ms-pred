@@ -29,12 +29,32 @@ class UntrainedInstrumentError(ValueError):
     """The checkpoint does not support the requested inference instrument."""
 
 
+class UntrainedCollisionEnergyUnitError(ValueError):
+    """The requested collision energy unit differs from the one the checkpoint was trained on."""
+
+
 class AdductTrainingMetadataWarning(UserWarning):
     """A legacy checkpoint has incomplete support metadata."""
 
 
-def declared_training_metadata(adducts, instruments):
-    """Validate explicit declarations; never inspect or infer from a dataset."""
+COLLISION_ENERGY_UNITS = ("ev", "nce")
+# A declaration without a unit predates the declared unit: every such checkpoint takes eV.
+DEFAULT_COLLISION_ENERGY_UNIT = "ev"
+
+
+def canonical_collision_energy_unit(value):
+    """Return ``"ev"`` or ``"nce"`` for a declared or requested unit; case-insensitive."""
+    key = value.strip().casefold() if isinstance(value, str) else None
+    if key not in COLLISION_ENERGY_UNITS:
+        raise ValueError(f"The collision energy unit must be one of {list(COLLISION_ENERGY_UNITS)}, got {value!r}.")
+    return key
+
+
+def declared_training_metadata(adducts, instruments, collision_energy_unit=None):
+    """Validate explicit declarations; never inspect or infer from a dataset.
+
+    The collision energy unit is recorded only when given; a declaration without one reads as eV.
+    """
     for name, values in (("supported-adducts", adducts), ("supported-instruments", instruments)):
         if not isinstance(values, (list, tuple)) or not values:
             raise ValueError(f"Declare a nonempty {name} list in the training YAML "
@@ -48,10 +68,13 @@ def declared_training_metadata(adducts, instruments):
     if any(i is None for i in normalized):
         raise ValueError(f"Unsupported instrument declaration: {instruments}. "
                          f"Valid instrument types: {list(instrument2onehot_pos)}.")
-    return {"schema_version": 2,
-            "supported_adducts": sorted(set(adducts)),
-            "supported_instruments": sorted(set(normalized)),
-            "provenance": {"method": "explicit_declaration"}}
+    declaration = {"schema_version": 2,
+                   "supported_adducts": sorted(set(adducts)),
+                   "supported_instruments": sorted(set(normalized)),
+                   "provenance": {"method": "explicit_declaration"}}
+    if collision_energy_unit is not None:
+        declaration["collision_energy_unit"] = canonical_collision_energy_unit(collision_energy_unit)
+    return declaration
 
 
 def validate_training_metadata(metadata):
@@ -61,9 +84,12 @@ def validate_training_metadata(metadata):
     if metadata["schema_version"] == 2:
         result = copy.deepcopy(metadata)
         declaration = declared_training_metadata(metadata.get("supported_adducts"),
-                                                 metadata.get("supported_instruments"))
+                                                 metadata.get("supported_instruments"),
+                                                 metadata.get("collision_energy_unit"))
         for key in ("supported_adducts", "supported_instruments"):
             result[key] = declaration[key]
+        if "collision_energy_unit" in declaration:
+            result["collision_energy_unit"] = declaration["collision_energy_unit"]
         return result
     if metadata["schema_version"] != 1:
         raise ValueError("Invalid checkpoint training_metadata schema; expected version 1 or 2.")
@@ -147,12 +173,22 @@ class TrainingConditionsMixin:
         metadata = getattr(self, "_training_metadata", None)
         return None if metadata is None or metadata["schema_version"] == 1 else list(metadata["supported_instruments"])
 
-    def set_supported_conditions(self, adducts, instruments):
-        declaration = declared_training_metadata(adducts, instruments)
+    @property
+    def collision_energy_unit(self):
+        """The declared unit, ``"ev"`` when the declaration (or the whole checkpoint metadata) has none."""
+        metadata = getattr(self, "_training_metadata", None)
+        if metadata is None:
+            return DEFAULT_COLLISION_ENERGY_UNIT
+        return metadata.get("collision_energy_unit", DEFAULT_COLLISION_ENERGY_UNIT)
+
+    def set_supported_conditions(self, adducts, instruments, collision_energy_unit=None):
+        declaration = declared_training_metadata(adducts, instruments, collision_energy_unit)
         self._declared_training_metadata = declaration
         self._training_metadata = copy.deepcopy(declaration)
         self.hparams.update(supported_adducts=declaration["supported_adducts"],
                             supported_instruments=declaration["supported_instruments"])
+        if collision_energy_unit is not None:
+            self.hparams.update(collision_energy_unit=declaration["collision_energy_unit"])
         self._support_metadata_warned = set()
 
     def on_load_checkpoint(self, checkpoint):
@@ -224,6 +260,16 @@ class TrainingConditionsMixin:
                 f"Declared supported instruments: {', '.join(allowed)}. "
                 "Use weights that support the requested instrument type(s).")
 
+    def validate_collision_energy_unit(self, collision_energy_unit):
+        """Refuse collision energies in a unit other than the one the checkpoint was trained on."""
+        requested = canonical_collision_energy_unit(collision_energy_unit)
+        declared = self.collision_energy_unit
+        if requested != declared:
+            raise UntrainedCollisionEnergyUnitError(
+                f"Collision energy unit {requested!r} does not match this checkpoint, which was trained "
+                f"on collision energies in {declared!r}. Give collision energies in {declared!r} "
+                f"(--collision-energy-unit {declared}) or use weights trained on {requested!r}.")
+
 
 # Compatibility with imports from the initial adduct-only implementation.
 TrainingAdductsMixin = TrainingConditionsMixin
@@ -245,7 +291,8 @@ def _checkpoint_support(path):
     return validator
 
 
-def validate_checkpoint_conditions(checkpoint, adducts, instruments):
+def validate_checkpoint_conditions(checkpoint, adducts, instruments,
+                                   collision_energy_unit=DEFAULT_COLLISION_ENERGY_UNIT):
     """Apply the same policy before a wrapper returns cached predictions."""
     path = Path(checkpoint).resolve()
     # Re-read the lightweight mapped metadata. Filesystems can report identical
@@ -253,3 +300,4 @@ def validate_checkpoint_conditions(checkpoint, adducts, instruments):
     validator = _checkpoint_support(str(path))
     validator.validate_adducts(adducts)
     validator.validate_instruments(instruments)
+    validator.validate_collision_energy_unit(collision_energy_unit)

@@ -385,7 +385,7 @@ To pretrain GLACIER (one Run per call, written to `results/glacier/<dataset>/<sp
 ms-pred glacier train --config configs/glacier/train_nist20.yaml --seed 1
 ```
 
-The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags (and `MS_PRED_DATA_ROOT`) override the YAML. `--supported-adducts` and `--supported-instruments` are required. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
+The built-in defaults are the NIST20 settings used for the paper. A `--config` YAML holds only the values you change (keys are the option names with underscores, e.g. `hidden_size: 128`), and every setting is also a flag (`--hidden-size 128`, `--no-add-hs`); flags (and `MS_PRED_DATA_ROOT`) override the YAML. `--supported-adducts`, `--supported-instruments` and `--collision-energy-unit` (`ev` or `nce`, the unit of the collision energies in the labels) are required; they are saved in the checkpoint, and the shipped configs declare `ev` for MassSpecGym and NIST20. Data is read from `data/spec_datasets/<dataset>`; change the root with `--data-root` or `MS_PRED_DATA_ROOT`. An existing Run directory is an error unless you pass `--overwrite`. For debugging, use Lightning's `--fast-dev-run` or `--overfit-batches N`. Run `ms-pred glacier train --help` for all options.
 
 To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, written to `results/glacier_finetune/<dataset>/<split>_seed<N>/`):
 
@@ -393,7 +393,7 @@ To run Contrastive fine-tuning from a pretrained checkpoint (one Run per call, w
 ms-pred glacier finetune --config configs/glacier/finetune_nist20.yaml --seed 1
 ```
 
-`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and supported adducts and instruments come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings are configured like for `glacier train`. Run `ms-pred glacier finetune --help` for all options.
+`--checkpoint` (or `checkpoint:` in the YAML) is required and is recorded in the Run's `config.yaml`. Architecture, featurization and the supported adducts, instruments and collision energy unit come from the checkpoint; passing `--hidden-size` or similar is an error. Data, optimizer, trainer, decoy and contrastive settings are configured like for `glacier train`. Run `ms-pred glacier finetune --help` for all options.
 
 To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`, `ionization`, `collision_energies` and optional `instrument` columns):
 
@@ -401,7 +401,7 @@ To predict spectra with a GLACIER checkpoint for a labels TSV (`spec`, `smiles`,
 ms-pred glacier predict --checkpoint best.ckpt --labels labels.tsv --save-dir results/my_glacier_preds
 ```
 
-Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on. `ms-pred version` prints the package and model versions.
+Run `ms-pred glacier predict --help` for all options. Prediction refuses adducts and instruments the checkpoint was not trained on, and a `--collision-energy-unit` (`ev` by default, or `nce`) other than the one it was trained with; checkpoints that declare no unit take `ev`. `ms-pred version` prints the package and model versions.
 
 To rank candidate structures for spectra with a GLACIER checkpoint (the retrieval benchmark), pass a candidates TSV such as `data/spec_datasets/<dataset>/retrieval/cands_df_<split>_<k>.tsv` from the [Retrieval](#retrieval) data steps:
 
@@ -409,7 +409,7 @@ To rank candidate structures for spectra with a GLACIER checkpoint (the retrieva
 ms-pred glacier retrieve --checkpoint best.ckpt --dataset nist20 --candidates data/spec_datasets/nist20/retrieval/cands_df_split_1_50.tsv
 ```
 
-This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on. Run `ms-pred glacier retrieve --help` for all options.
+This predicts every candidate into `<save-dir>/preds.hdf5`, then ranks each spectrum's candidates against its true spectrum (`<dataset>/subformulae/no_subform.hdf5`) with the entropy and cosine distances, writing `rerank_eval_entropy.yaml` and `rerank_eval_cos.yaml` (hit rates and each spectrum's rank of the true structure) plus grouped summary TSVs. `--save-dir` defaults to `retrieval_<dataset>_<candidates file stem>/` next to the checkpoint. Like prediction, retrieval refuses adducts and instruments the checkpoint was not trained on, and takes `--collision-energy-unit` (default `ev`) that must match the checkpoint's. Run `ms-pred glacier retrieve --help` for all options.
 
 > You need two GPUs with at least 24GB RAM to train GLACIER (we used NVIDIA A5000 for development). 
 

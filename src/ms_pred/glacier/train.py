@@ -98,6 +98,7 @@ def train(model_config: GlacierModelConfig, config: GlacierTrainConfig, *, fast_
         magma_decay_rate=config.magma_decay_rate, magma_decay_steps=config.magma_decay_steps,
         inten_weight=config.inten_weight, frag_weight=config.frag_weight, inten_loss_fn=config.inten_loss_fn,
         supported_adducts=list(config.supported_adducts), supported_instruments=list(config.supported_instruments),
+        collision_energy_unit=config.collision_energy_unit,
     )
     return _fit_and_test(model, config, loaders, patience=5, fast_dev_run=fast_dev_run,
                          overfit_batches=overfit_batches)
