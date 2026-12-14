@@ -14,7 +14,8 @@ from torch.utils.data import DataLoader, Dataset
 
 from ms_pred.common.adduct_validation import (
     AdductTrainingMetadataWarning, TrainingAdductsMixin, UntrainedAdductError,
-    UntrainedInstrumentError, declared_training_metadata, read_support_declaration,
+    UntrainedCollisionEnergyUnitError, UntrainedInstrumentError, declared_training_metadata,
+    read_support_declaration,
     add_supported_condition_args, validate_training_declarations,
     validate_checkpoint_conditions,
 )
@@ -35,11 +36,11 @@ class RetainedTrees(Dataset):
 
 
 class TinyModel(TrainingAdductsMixin, pl.LightningModule):
-    def __init__(self, supported_adducts=None, supported_instruments=None):
+    def __init__(self, supported_adducts=None, supported_instruments=None, collision_energy_unit=None):
         super().__init__()
         self.save_hyperparameters()
         if supported_adducts is not None or supported_instruments is not None:
-            self.set_supported_conditions(supported_adducts, supported_instruments)
+            self.set_supported_conditions(supported_adducts, supported_instruments, collision_energy_unit)
         self.weight = torch.nn.Parameter(torch.ones(1))
 
     def training_step(self, batch, batch_idx):
@@ -78,6 +79,46 @@ def test_unseen_adduct_rejected_for_scalar_batch_and_encoded_input(adducts):
     model.on_load_checkpoint(checkpoint())
     with pytest.raises(UntrainedAdductError, match="Trained adducts:.*M\\+H"):
         model.validate_adducts(adducts)
+
+
+def test_checkpoint_roundtrips_the_declared_collision_energy_unit_and_refuses_the_other(tmp_path):
+    model = TinyModel(["[M+H]+"], ["Orbitrap"], "nce")
+    trainer = pl.Trainer(max_epochs=1, logger=False, enable_checkpointing=False,
+                         enable_progress_bar=False, enable_model_summary=False)
+    trainer.fit(model, DataLoader(RetainedTrees()))
+    path = tmp_path / "best.ckpt"
+    trainer.save_checkpoint(path)
+    assert torch.load(path, weights_only=False)["training_metadata"]["collision_energy_unit"] == "nce"
+    loaded = TinyModel.load_from_checkpoint(path)
+    assert loaded.collision_energy_unit == "nce"
+    loaded.validate_collision_energy_unit("nce")
+    loaded.validate_collision_energy_unit("NCE")
+    with pytest.raises(UntrainedCollisionEnergyUnitError, match="'ev'.*'nce'"):
+        loaded.validate_collision_energy_unit("ev")
+    with pytest.raises(ValueError, match="collision energy unit"):
+        loaded.validate_collision_energy_unit("kev")
+
+
+@pytest.mark.parametrize("metadata", [
+    None,
+    checkpoint()["training_metadata"],
+    declared_training_metadata(["[M+H]+"], ["Orbitrap"]),
+    declared_training_metadata(["[M+H]+"], ["Orbitrap"], "ev"),
+], ids=["no-metadata", "adduct-only-schema", "declaration-without-unit", "declared-ev"])
+def test_checkpoints_without_a_declared_unit_are_read_as_ev(metadata):
+    model = TinyModel()
+    model.on_load_checkpoint({} if metadata is None else {"training_metadata": metadata})
+    assert model.collision_energy_unit == "ev"
+    model.validate_collision_energy_unit("ev")
+    with pytest.raises(UntrainedCollisionEnergyUnitError, match="'nce'.*'ev'"):
+        model.validate_collision_energy_unit("nce")
+
+
+def test_malformed_declared_unit_is_rejected():
+    bad = declared_training_metadata(["[M+H]+"], ["Orbitrap"])
+    bad["collision_energy_unit"] = "kev"
+    with pytest.raises(ValueError, match="collision energy unit"):
+        TinyModel().on_load_checkpoint({"training_metadata": bad})
 
 
 def test_equivalent_adduct_spellings_are_accepted():
@@ -184,6 +225,23 @@ def test_production_checkpoint_load_and_inference_guards(tmp_path, kind):
             flexible.predict_mol("CCO", 20, "[M-H]-", "cpu")
 
 
+def test_glacier_inference_paths_refuse_the_other_collision_energy_unit(tmp_path):
+    from ms_pred.glacier.model import GlacierModel
+    model = GlacierModel(hidden_size=8, frag_decoder_layers=1, inten_decoder_layers=1,
+                         inten_encoder_layers=0, graphormer_layers=1, max_breakpoints=2, encode_forms=True,
+                         supported_adducts=["[M+H]+"], supported_instruments=["Orbitrap"],
+                         collision_energy_unit="nce")
+    batch = {"adducts": torch.tensor([0]), "instruments": torch.tensor([0])}
+    calls = [lambda: model.predict_mol("CCO", 20, "[M+H]+", "cpu"),
+             lambda: model.predict_inten_frag_batch(batch),
+             lambda: model.predict_inten_frag_batch_sparse(batch, sparse_k=5),
+             lambda: model.predict_inten(None, None, torch.tensor([0]), None, None, None, None, None, None,
+                                         None, None)]
+    for call in calls:
+        with pytest.raises(UntrainedCollisionEnergyUnitError, match="'ev'.*'nce'"):
+            call()
+
+
 def test_iceberg_checks_both_weights_before_generation(monkeypatch):
     pytest.importorskip("dgl")
     from ms_pred.iceberg.gen_model import FragGNN
@@ -240,6 +298,18 @@ def test_production_instrument_guards(kind):
             call()
 
 
+def test_cached_prediction_check_refuses_the_other_collision_energy_unit(tmp_path):
+    nce, legacy = tmp_path / "nce.ckpt", tmp_path / "legacy.ckpt"
+    torch.save({"training_metadata": declared_training_metadata(["[M+H]+"], ["Orbitrap"], "nce")}, nce)
+    torch.save({"training_metadata": declared_training_metadata(["[M+H]+"], ["Orbitrap"])}, legacy)
+    with pytest.raises(UntrainedCollisionEnergyUnitError, match="'ev'.*'nce'"):
+        validate_checkpoint_conditions(nce, ["[M+H]+"], ["Orbitrap"])
+    validate_checkpoint_conditions(nce, ["[M+H]+"], ["Orbitrap"], "nce")
+    validate_checkpoint_conditions(legacy, ["[M+H]+"], ["Orbitrap"])
+    with pytest.raises(UntrainedCollisionEnergyUnitError, match="'nce'.*'ev'"):
+        validate_checkpoint_conditions(legacy, ["[M+H]+"], ["Orbitrap"], "nce")
+
+
 def test_legacy_adduct_metadata_warns_for_unknown_instrument_coverage():
     model = TinyModel()
     model.on_load_checkpoint(checkpoint())
@@ -289,6 +359,7 @@ def test_glacier_train_yaml_declarations_resolve_through_the_command_options(pat
     ctx = train.make_context("train", ["--config", path])
     _, config = resolve_configs(ctx, read_config_yaml(path), GlacierModelConfig, GlacierTrainConfig)
     assert (config.supported_adducts, config.supported_instruments) == (adducts, instruments)
+    assert config.collision_energy_unit == "ev"
 
 
 def test_flat_yaml_legacy_upgrade_uses_explicit_declarations(tmp_path):

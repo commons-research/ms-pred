@@ -75,12 +75,13 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
             upper_limit: int = 1500,
             supported_adducts=None,
             supported_instruments=None,
+            collision_energy_unit=None,
             **kwargs,
         ):
         super().__init__()
         self.save_hyperparameters()
         if supported_adducts is not None or supported_instruments is not None:
-            self.set_supported_conditions(supported_adducts, supported_instruments)
+            self.set_supported_conditions(supported_adducts, supported_instruments, collision_energy_unit)
         self.frag_decoder_layers = frag_decoder_layers
         self.frag_encoder_layers = frag_encoder_layers
         self.frag_dropout = frag_dropout
@@ -836,9 +837,10 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
         # For LambdaLR, just call step() without arguments
         scheduler.step()
 
-    def predict_mol(self, smi, collision_eng, adduct, device, instrument=None):
+    def predict_mol(self, smi, collision_eng, adduct, device, instrument=None, collision_energy_unit="ev"):
         self.validate_adducts(adduct)
         self.validate_instruments(instrument)
+        self.validate_collision_energy_unit(collision_energy_unit)
         if not getattr(self, "_predict_prepared", False):
             self.eval()
             self.freeze()
@@ -958,7 +960,7 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
             out["frag"].append(out_frag)
         return out
 
-    def predict_inten_frag_batch(self, batch):
+    def predict_inten_frag_batch(self, batch, collision_energy_unit="ev"):
         """Run forward + spec/frag assembly on an already-collated, on-device batch.
 
         ``batch`` is the dict produced by ``IntenDataset.collate_fn`` (the same keys
@@ -969,6 +971,7 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
         """
         self.validate_adducts(batch["adducts"])
         self.validate_instruments(batch.get("instruments"))
+        self.validate_collision_energy_unit(collision_energy_unit)
         if not getattr(self, "_predict_prepared", False):
             self.eval()
             self.freeze()
@@ -990,7 +993,7 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
             )
             return self._assemble_spec_frag(pred, batch["adduct_mass_shifts"])
 
-    def predict_inten_frag_batch_sparse(self, batch, sparse_k):
+    def predict_inten_frag_batch_sparse(self, batch, sparse_k, collision_energy_unit="ev"):
         """Forward + vectorized sparse top-k selection for a collated, on-device batch.
 
         Equivalent to ``predict_inten_frag_batch`` followed by per-molecule top-k
@@ -1003,6 +1006,7 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
         """
         self.validate_adducts(batch["adducts"])
         self.validate_instruments(batch.get("instruments"))
+        self.validate_collision_energy_unit(collision_energy_unit)
         if not getattr(self, "_predict_prepared", False):
             self.eval()
             self.freeze()
@@ -1058,9 +1062,11 @@ class GlacierModel(TrainingConditionsMixin, pl.LightningModule):
             }
     
     def predict_inten(self, graphormer_input, num_atoms, adducts, collision_engs, root_form_vecs, masses, 
-                adduct_mass_shifts, atom_form_vecs, adj_matrices, atom_hs, total_hs, instruments=None, binned_out=False):
+                adduct_mass_shifts, atom_form_vecs, adj_matrices, atom_hs, total_hs, instruments=None, binned_out=False,
+                collision_energy_unit="ev"):
         self.validate_adducts(adducts)
         self.validate_instruments(instruments)
+        self.validate_collision_energy_unit(collision_energy_unit)
         predict_obj = self.forward(graphormer_input, 
                         num_atoms, adducts, 
                         collision_engs, 
