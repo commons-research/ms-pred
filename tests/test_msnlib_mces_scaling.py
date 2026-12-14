@@ -17,6 +17,7 @@ pytest.importorskip("myopic_mces")
 pytest.importorskip("pulp")
 from rdkit import Chem  # noqa: E402
 
+from ms_pred import common  # noqa: E402
 from ms_pred.common.mces_utils import load_mces_solver  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / "data_scripts" / "create_msnlib_dataset.py"
@@ -131,10 +132,63 @@ def test_rerun_after_deleting_one_block_recomputes_only_that_block_and_gives_the
     assert split_of(reference["dataset"]) == split_of(fresh / "msnlib")
 
 
+EARLY_OUTPUTS = ("labels.tsv", "filter_counts.tsv", "spec_files.hdf5")
+SPLIT_OUTPUTS = ("splits/mces10.tsv", "mces10_fold_report.tsv")
+
+
+def read_spec_files(dataset):
+    h5 = common.HDF5Dataset(dataset / "spec_files.hdf5")
+    try:
+        return {name: h5.read_str(name) for name in h5.get_all_names()}
+    finally:
+        h5.close()
+
+
+def interrupt(dataset, block_index=4):
+    """Make a finished build look interrupted: no split or fold report, and one MCES block missing."""
+    for name in SPLIT_OUTPUTS:
+        (dataset / name).unlink()
+    victim = sorted((dataset / "mces_blocks").glob("*.npz"))[block_index]
+    victim.unlink()
+    return victim
+
+
+def test_rerun_of_an_interrupted_build_resumes_without_overwrite_and_gives_the_same_split(table, tmp_path):
+    run_builder(table, tmp_path, "--workers", "2", "--block-size", BLOCK_SIZE)
+    dataset = tmp_path / "msnlib"
+    split = split_of(dataset)
+    early = {name: (dataset / name).read_bytes() for name in ("labels.tsv", "filter_counts.tsv")}
+    spectra = read_spec_files(dataset)
+    blocks = {block.name: block.stat().st_mtime_ns for block in (dataset / "mces_blocks").glob("*.npz")}
+    victim = interrupt(dataset)
+
+    result = run_builder(table, tmp_path, "--workers", "2", "--block-size", BLOCK_SIZE)
+
+    assert "1 to compute" in result.stdout
+    assert split_of(dataset) == split
+    assert (dataset / "mces10_fold_report.tsv").exists()
+    assert {name: (dataset / name).read_bytes() for name in early} == early
+    assert read_spec_files(dataset) == spectra
+    after = {block.name: block.stat().st_mtime_ns for block in (dataset / "mces_blocks").glob("*.npz")}
+    assert [name for name in after if after[name] != blocks.get(name)] == [victim.name]
+
+
+def test_a_finished_build_is_refused_without_overwrite_and_left_untouched(table, tmp_path):
+    run_builder(table, tmp_path, "--block-size", BLOCK_SIZE)
+    dataset = tmp_path / "msnlib"
+    before = {path: path.stat().st_mtime_ns for path in dataset.rglob("*") if path.is_file()}
+
+    refused = run_builder(table, tmp_path, "--block-size", BLOCK_SIZE, check=False)
+
+    assert refused.returncode != 0
+    assert "--overwrite" in refused.stderr
+    assert {path: path.stat().st_mtime_ns for path in dataset.rglob("*") if path.is_file()} == before
+
+
 def test_blocks_of_another_table_are_refused_and_overwrite_discards_them(table, tmp_path):
     run_builder(table, tmp_path, "--block-size", BLOCK_SIZE)
     dataset = tmp_path / "msnlib"
-    (dataset / "labels.tsv").unlink()  # as after an interrupted run: blocks, but no labels yet
+    interrupt(dataset)
     other_table = tmp_path / "other.parquet"
     other = pd.read_parquet(table).iloc[:-1]
     other.to_parquet(other_table)
@@ -147,6 +201,22 @@ def test_blocks_of_another_table_are_refused_and_overwrite_discards_them(table, 
     labels = pd.read_csv(dataset / "labels.tsv", sep="\t", dtype=str)
     assert len(labels) == len(other)
     assert len(persisted_pairs(dataset)) == 3
+
+
+def test_labels_counts_and_spectra_exist_while_mces_is_not_done(table, tmp_path):
+    # Blocks of another table make the MCES step refuse, which stands in for a build that is still computing it.
+    run_builder(table, tmp_path, "--block-size", BLOCK_SIZE)
+    dataset = tmp_path / "msnlib"
+    interrupt(dataset)
+    for name in EARLY_OUTPUTS:
+        (dataset / name).unlink()
+    (dataset / "mces_blocks" / "manifest.json").write_text("{}")
+
+    refused = run_builder(table, tmp_path, "--block-size", BLOCK_SIZE, check=False)
+
+    assert refused.returncode != 0
+    assert all((dataset / name).exists() for name in EARLY_OUTPUTS)
+    assert not any((dataset / name).exists() for name in SPLIT_OUTPUTS)
 
 
 def test_cross_fold_molecules_are_still_at_least_10_apart(reference, exact):

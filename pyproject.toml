@@ -55,7 +55,7 @@ gpu = ["torch==2.15.0+cu132", "numpy>=2"]
 # legacy-dgl only installs on Python 3.12. Its graphbolt module needs torchdata 0.7, pandas and
 # setuptools<70 at import. pyarrow 24+ needs NumPy 2 at runtime while ray needs pyarrow>=23.
 legacy-dgl = ["torch==2.2.1", "torchdata==0.7.1", "dgl==2.1.0", "numpy<2", "pyarrow>=23,<24", "pandas", "setuptools<70", "torch-scatter", "torch-sparse", "torch-geometric"]
-mces = ["myopic-mces>=1.1.0", "pulp[cbc]>=2.7"]
+mces = ["myopic-mces[cpp]>=2.4", "pulp[cbc]>=2.7"]
 test = ["pytest>=8", "pytest-xdist"]
 webui = ["flask>=3.0", "flask-login>=0.6", "werkzeug>=3.0", "pyyaml", "gunicorn>=21.0", "geoip2>=4.0", "asyncssh>=2.14,<2.24"]
 
