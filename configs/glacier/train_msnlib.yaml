@@ -1,0 +1,19 @@
+# ms-pred glacier train --config configs/glacier/train_msnlib.yaml
+# MSnLib Pretraining: the MassSpecGym settings (train_msg.yaml) with the MSnLib data declarations.
+# Collision energies are NCE; every adduct of the MSnLib labels is declared.
+dataset: msnlib
+split: mces10
+batch_size: 32
+num_bins: 150000
+supported_adducts:
+  - "[M+H]+"
+  - "[M+Na]+"
+  - "[M+NH4]+"
+  - "[M+H-H2O]+"
+  - "[M+H-2H2O]+"
+  - "[M]+"
+  - "[M-H]-"
+  - "[M+Cl]-"
+  - "[M+CHO2]-"
+supported_instruments: [Orbitrap]
+collision_energy_unit: nce
